@@ -219,7 +219,7 @@ def cmd_add_from_video(args) -> int:
             # mistake this system exists not to make.
             print(f"frame {args.frame} has {len(found)} people. Pass --box to say "
                   f"which one:")
-            for i, b in enumerate(found):
+            for b in found:
                 print(f"  --box {int(b[0])},{int(b[1])},{int(b[2])},{int(b[3])}")
             return 1
         box = found[0]

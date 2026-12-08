@@ -165,7 +165,7 @@ class BehaviourMonitor:
                 hist.append((t, cx, cy, w, h, zone))
                 while hist and t - hist[0][0] > self.HISTORY_SEC:
                     hist.popleft()
-                for kind, ev in self._check_track(tid, hist, t, frame_id, box, zone, clock):
+                for _kind, ev in self._check_track(tid, hist, t, frame_id, box, zone, clock):
                     new.append(ev)
         for tid, gate, direction in crossings:
             ev = self._check_gate(int(tid), int(gate), direction, t, frame_id)
@@ -181,8 +181,6 @@ class BehaviourMonitor:
 
     # ── detectors ────────────────────────────────────────────
     def _check_track(self, tid, hist, t, frame_id, box, zone, clock):
-        h_now = hist[-1][4]
-
         def emit(kind, severity, evidence):
             key = (tid, kind)
             if t - self._last_event.get(key, -1e9) < self.COOLDOWN_SEC:

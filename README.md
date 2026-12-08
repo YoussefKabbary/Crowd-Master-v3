@@ -117,7 +117,10 @@ Everything is overridable by environment variable — no code edits needed.
 | `CROWD_MASTER_CAMERA_URL` | — | RTSP URL |
 | `CROWD_MASTER_DATA_DIR` | `./DATA` | all outputs, logs and reports |
 | `CROWD_MASTER_DEVICE` | auto | `cuda` \| `cpu` |
-| `CROWD_MASTER_FP16` | `1` | half precision on GPU |
+| `CROWD_MASTER_IMGSZ` | `640` | network input size; `960` = crowd mode (see "Speed") |
+| `CROWD_MASTER_TARGET_FPS` | `25` | adaptive input size aims for this; `0` = off |
+| `CROWD_MASTER_TRT` | `1` | use TensorRT engines when present (see "Speed") |
+| `CROWD_MASTER_FP16` | `0` | FP16 for the PyTorch models; measured no faster, so off |
 | `CROWD_MASTER_BODY_MODEL` | `yolov8s.pt` | body detector weights |
 | `CROWD_MASTER_HEAD_MODEL` | `yolov8s-pose.pt` | pose model used for heads |
 | `CROWD_MASTER_TRACKER` | `bytetrack.yaml` | or `botsort.yaml` |
@@ -144,9 +147,40 @@ Everything is overridable by environment variable — no code edits needed.
 
 ### Model choice
 
-On the RTX 3050 this project targets, `yolov8s` is **faster** than `yolov8n`
-(18.6 ms vs 25.0 ms at 960×540 FP16) — the nano model is too small to keep the
-GPU busy. `s` is therefore the default for both detectors.
+`yolov8s` is the default for both detectors. Measured at a real 960 px input,
+the `s` pair costs about 5 ms more than the `n` pair and finds about 5 % more
+people. (An older note here said `s` was faster; that was measured at 640 px
+FP32 while labelled 960×540 FP16, see "Speed".)
+
+### Speed
+
+The detection changes from Crowd Master v2.2, ported here:
+
+- **Input size and precision are what the app says they are.** Earlier builds
+  reported 960×540 FP16 and ran 640 FP32. `CROWD_MASTER_IMGSZ` and
+  `CROWD_MASTER_FP16` are now passed on every call.
+- **Body and pose networks run in parallel threads.** Same boxes, less time,
+  steadier worst case.
+- **Adaptive size changes the network input, not the frame.** Shrinking the
+  frame while the network scaled it back up saved nothing and lost detail. It
+  is judged on detection time, so a slow camera is not read as a slow GPU.
+- **Aspect ratio kept**; 4:3 and portrait video are no longer squashed.
+- **Drift score bounded** to [0, 1]; an empty room used to show values like 176666.
+- **TensorRT** (optional, NVIDIA): `pip install "tensorrt-cu13==10.16.1.11"`
+  then `python tools/export_trt.py` (about 4 min per model, once per machine).
+  The app uses the engines on its own and falls back to the `.pt` if an engine
+  does not load. TensorRT 11 builds FP16 only through `nvidia-modelopt`, so use 10.x.
+
+Whole detection pass (`tools/profile_worker.py`, 400 frames, RTX 3050 laptop,
+run back to back):
+
+| Clip | v3 before | v3 now, PyTorch | v3 now, TensorRT |
+|---|---|---|---|
+| Glasgow, dense crowd | 38.0 ms (p95 46.7) · 19.0 people | 30.2 ms (p95 38.2) · 19.7 | **19.6 ms** (p95 24.4) · 19.8 |
+| Shibuya, distant people | 37.2 ms (p95 48.3) · 3.6 | 27.9 ms (p95 35.6) · 3.6 | **17.3 ms** (p95 23.0) · 3.6 |
+
+People found are detections at conf 0.25, not verified matches. The identity
+stage still receives the full-resolution frame; only detection is affected.
 
 ### Startup time
 
@@ -222,8 +256,14 @@ Runs with no window, stops on its own, and writes the CSV, TXT and PDF reports.
 ## Tests
 
 ```bash
-venv/Scripts/python.exe tests/test_gate_counting.py
+pip install -r requirements-dev.txt
+pytest                                   # 48 unit tests, no GPU, < 1 s
+ruff check .
+python tests/test_gate_counting.py       # end to end, real models
 ```
+
+CI (`.github/workflows/checks.yml`) runs ruff, the unit tests, then the gate
+test on CPU.
 
 Generates clips with a known number of people crossing a known line. This is the
 regression test for the v5.2 bug where enabling sliced inference silently zeroed
@@ -294,6 +334,10 @@ Everything lands in `DATA/` (or `CROWD_MASTER_DATA_DIR`):
 | `tests/test_gate_counting.py` | gate-counting regression test |
 | `tests/measure_accuracy.py` | accuracy against hand-counted frames |
 | `tools/extract_frames.py` | pulls frames out for hand-counting |
+| `tests/unit/` | unit tests: gates, NMS, fusion, density, drift, adaptive size |
+| `tools/profile_worker.py` | times each stage of the real detection thread |
+| `tools/bench_speed.py` | times the two networks alone |
+| `tools/export_trt.py` | builds TensorRT engines |
 | `AUDIT.md` | code review: defects, measurements, what is outstanding |
 
 ## Notes

@@ -14,24 +14,13 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+import ultralytics
 
 ROOT   = Path(__file__).resolve().parents[1]
-# The sample image ships inside ultralytics, so find it via the installed
-# package rather than by guessing at a virtualenv layout — v3 is run against
-# the v2 virtualenv and has no venv/ of its own.
-def _assets() -> Path:
-    for cand in (ROOT / "venv/Lib/site-packages/ultralytics/assets",
-                 ROOT.parent / "crowd-master-v2/venv/Lib/site-packages/ultralytics/assets"):
-        if cand.exists():
-            return cand
-    try:
-        import ultralytics
-        return Path(ultralytics.__file__).parent / "assets"
-    except Exception:
-        return ROOT / "venv/Lib/site-packages/ultralytics/assets"
-
-
-ASSETS = _assets()
+# The sample images ship inside the ultralytics package. This used to be the
+# Windows venv path (venv/Lib/site-packages/...), which broke on Linux, in CI,
+# and from any checkout whose venv lives elsewhere.
+ASSETS = Path(ultralytics.__file__).resolve().parent / "assets"
 
 
 def _background(w: int, h: int) -> np.ndarray:

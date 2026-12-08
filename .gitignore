@@ -6,20 +6,16 @@ __pycache__/
 # Model weights — downloaded by ultralytics on first run, not source
 *.pt
 *.onnx
+# TensorRT engines are built per GPU by tools/export_trt.py
+*.engine
 
 # Trained checkpoints. The CNN regressor is off by default and its checkpoint
 # is a per-deployment artifact, not something to ship.
 *.pth
 
-# Runtime data and generated artifacts
-DATA/replay_buffer.pkl
-DATA/*.log
-DATA/crowd_log.csv
-DATA/drift_events.csv
-DATA/crowd_report.*
-DATA/crowd_report_report.png
-DATA/snapshots/
-DATA/events/
+# Runtime data: everything the app writes (logs, reports, clips, the gates
+# drawn on screen). The app creates DATA/ itself on first run.
+DATA/
 
 # Labelled frames produced by tools/extract_frames.py
 *_labels/
@@ -27,11 +23,13 @@ DATA/events/
 # Local scratch
 install_torch.txt
 *.mp4
-
-# Everything the app writes at runtime (logs, reports, clips, gates, any
-# enrolled watchlist data). The app creates DATA/ itself.
-DATA/
-*.log
+v1_reference/
 
 # Session notes for local work, not part of the project
 HANDOFF.md
+
+# the recorded test runs shown in the README are meant to be published
+!docs/testing/*.mp4
+
+# Runtime logs
+*.log

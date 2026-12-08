@@ -258,7 +258,7 @@ def per_person(g_pairs, g_sc, i_pairs, i_sc, thr):
         key = (a["clip"], min(a["tid"], b["tid"]), max(a["tid"], b["tid"]))
         stranger_max[key] = max(stranger_max[key], s)
     person_max = defaultdict(lambda: -1e9)
-    for (a, b), s in zip(g_pairs, g_sc):
+    for (a, _b), s in zip(g_pairs, g_sc):
         if s is None:
             continue
         key = (a["clip"], a["tid"])

@@ -136,7 +136,7 @@ def main() -> int:
             if vec is None and vec_wb is None:
                 continue
 
-            def score_against(pid):
+            def score_against(pid, vec=vec, vec_wb=vec_wb):
                 best_s = 0.0
                 for live, key in ((vec, args.method), (vec_wb, "clothing_wb")):
                     if live is None:
