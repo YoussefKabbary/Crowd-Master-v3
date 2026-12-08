@@ -1,0 +1,435 @@
+# Watchlist matching, journeys and alerts — the v3 layer
+
+What was added on top of v2: match people against a watchlist, follow one person
+between gates and zones, and raise an alarm a control room cannot miss.
+
+Read the first two sections before the rest. They decide what this is worth on
+your camera, and they are the difference between a working tool and a
+confident-looking one.
+
+---
+
+## 0. The short version — measured on real footage
+
+Everything in this section was measured on **real 640×360 CCTV of a crowded
+promenade** — four distinct clips, 2,634 person crops — with
+`tools/measure_real_pairs.py`. Ground truth needed no labelling: two people
+detected in the same frame are different people, and the same tracker ID half a
+second later is almost always the same one.
+
+**1. Face identification is impossible on this camera.** Eyes measured
+**2.9 px apart** (median; p90 4.1 px). Identification needs about 90.
+
+**2. Appearance can hold on to a person for about a second, not longer.**
+How often the *same* person still clears the threshold, by time apart:
+
+| same person, this long apart | ReID | clothing, white-balanced |
+|---|---|---|
+| 0.5–1 s | 81% | 67% |
+| 1–2 s | 47% | 35% |
+| 2–4 s | **13.5%** | **8%** |
+| 4–10 s | **1.3%** | **3.6%** |
+
+Meanwhile the typical stranger scores 0.67 (ReID) and 0.75 (clothing), and the
+top 1% of strangers sit right at the thresholds. After a few seconds the real
+person is statistically indistinguishable from a stranger. A reference photo
+taken on another day — in other clothes — has no chance at all.
+
+**So on this camera an automatic watchlist alarm does not work, and lowering a
+threshold cannot make it work.** The end-to-end test confirmed it: two real
+people were enrolled from a clip, the full application was run on that same
+clip, and neither was flagged — their best scores were 0.909 and 0.948 against
+thresholds of 0.937 and 0.949, at moments two to four seconds from the
+reference. Lowering the white-balanced clothing threshold to 0.909 to catch the
+first would flag **11% of stranger pairings** at least once — about one in nine.
+The second missed by 0.001, which is noise, not a margin; tuning to it would be
+fitting one sample.
+
+The first end-to-end run of the full application was invalid. Its tracker ids
+were being reset every frame by a warm-up bug (see HANDOFF.md), so each burst
+mixed sightings of different people. **Re-run with the tracker fixed:** one
+alert was raised, and it was wrong. It flagged a woman in black whose box also
+held the purple sleeve of the enrolled man walking beside her (0.943 against
+0.937). Neither enrolled person was flagged in their own right. In a crowd,
+neighbours' clothes inside a box are the dominant source of false matches.
+Taking the histogram from the centre of the box was tried to stop it, and
+measured to change nothing (frame d' 1.76 / 1.72 / 1.70 at 100 / 60 / 40% width):
+narrowing removes the neighbour and the person in about equal measure.
+
+**3. Ranking works far better than thresholding.** Asked not "is this him?" but
+"who looks most like him?", the real person is near the top of the list:
+
+| same person, this long apart | in the top 5 | in the top 10 |
+|---|---|---|
+| under 2 s | **99%** | 99.5% |
+| 2–4 s | 77% | 87% |
+| 4–10 s | 53% | 72% |
+
+(ReID fused with clothing; galleries of about 20 people, where chance alone
+gives 25% and 50%.) Showing an operator the ten closest people is useful.
+Sounding a siren on the first one is not.
+
+**4. Appearance-based stitching of journeys makes mostly wrong joins here.**
+Every join the stitcher would make at lower thresholds was drawn as two crops
+side by side and checked by eye: at 0.80, 8 of 20 looked right; at 0.90 one of
+three was a man in white joined to a man in black. The stitching threshold
+stays at 0.95, which on this footage means no joins — a journey here is a single
+tracker fragment. A wrong join tells you someone went where they never went,
+which is worse than a journey that stops.
+
+**5. What does help, measured.** Deciding on a burst of six sightings (about
+half a second) instead of one crop, and fusing ReID with clothing, raised
+separation from d' 1.76 to 3.61, and at 1% false accepts cut misses on
+short-gap pairs from 66% to 17.5%. That is now how decisions are made. It does
+not change points 2–4: it makes short-range matching sharper, not long-range
+matching possible.
+
+**What would make the watchlist work is a different camera, not different
+code:** a face-capable camera placed for it (subject within ~1.2 m at 1080p, or
+~5 m at 4K with a narrow lens), or far fewer people per frame.
+
+---
+
+## 1. What your camera can support
+
+Identification methods need different amounts of image detail, and no model
+closes that gap. Capability is measured per person, per frame, and only methods
+the pixels actually support are allowed to run.
+
+| method | needs | what a match licenses you to say |
+|---|---|---|
+| `face` | 90 px between the eyes | "this is that person" |
+| `reid` | 96 px person height | "this is the same body I saw before" |
+| `clothing` | 48 px person height | "dressed the same, this session, this light" |
+| `gait` | 128 px + a full walking cycle | corroboration only, never alone |
+
+Measured on this project's own 640×360 CCTV clip: **3.2 px** between the eyes
+(median), **94 px** person height. So on that footage face matching is
+impossible — off by a factor of 28 — ReID is just out of reach, and clothing is
+the only method available. The system says so at startup rather than returning
+silence you could mistake for "nobody here is wanted".
+
+Face recognition needs a camera placed for it: subject within **~1.2 m at
+1080p**, or **~5 m at 4K with a narrow lens**. That is a deployment decision, not
+a code change.
+
+---
+
+## 2. Measured on this machine
+
+Synthetic 1280×720 clip, three people crossing two gates, RTX 3050,
+onnxruntime 1.29 (CPU-only build), 700 frames.
+
+| configuration | startup | ms/frame | gates in/out | best match |
+|---|---|---|---|---|
+| identity off (baseline) | 2.5 s | 117.4 | 0/0 | — |
+| clothing only *(default)* | **2.5 s** | **107.7** | **3/0 ✓** | **0.987** |
+| with ReID forced on | **26 s** | — | 0/0 | 0.874 |
+
+Frame times on this machine vary enormously with load — the same build measured
+108 ms idle, 218 ms with other work running, and 616 ms while the GPU was under
+pressure. Treat any single figure as indicative and compare rows from the same
+sitting, never across sessions.
+
+Two things follow from this, and both are now the default:
+
+**ReID is skipped unless onnxruntime has a GPU provider.** On a CPU-only install
+it costs ~232 ms per inference and ~26 s just to load. On the 10-second test clip
+the run finished before detection began — the feature did not degrade, it
+produced nothing while appearing to be switched on. Install `onnxruntime-gpu` to
+get ReID back, or force it with `CROWD_MASTER_ID_REID=1`.
+
+*Correction:* an earlier version of this page said clothing "scored higher" than
+ReID here (0.987 against 0.874). Those were self-match scores on a synthetic
+clip and said nothing about telling people apart. Measured properly on real
+footage (section 0), **ReID separates people better than clothing** — d' 2.20
+against 1.76 per frame, 3.29 against 2.62 over a burst. Skipping it on a CPU-only
+install is a decision about cost, and it costs accuracy.
+
+**Face matching needs `pip install insightface`,** deliberately not preinstalled.
+It is the highest-consequence part of the system and should be switched on by a
+decision.
+
+### False accepts
+
+`tests/test_identity.py` enrols one real person and tests three others who are
+not on the watchlist:
+
+```
+non-enrolled people tested: 3
+highest similarity to the enrolled person: 0.822
+threshold: 0.93     margin: +0.108
+no stranger was flagged: 0/3
+```
+
+Three people is not a false-accept rate. **Measure it on your camera**, with a
+watchlist of people who are not in the footage, before anyone acts on output.
+The thresholds in `identity.py` are uncalibrated placeholders.
+
+`tools/measure_false_accepts.py` does that measurement on a video. Give it frame
+ranges where the enrolled person is on screen; everyone else detected is treated
+as a stranger:
+
+```bash
+venv\Scripts\python.exe tools\measure_false_accepts.py clip.mp4 --truth w1:0-78
+```
+
+It reports the score distribution for the real person and for strangers, the
+false accepts and false rejects at the configured threshold, and the lowest
+threshold that gives zero false accepts on that footage — with what it costs in
+missed sightings. It scores exactly the way the live system does.
+
+### Lighting — the failure that mattered most
+
+Clothing matching was measured to be robust to brightness and size, and fragile
+to the **colour** of the light:
+
+| same person | similarity |
+|---|---|
+| unchanged | 1.000 |
+| 30% darker (shade) | 0.964 |
+| half the size | 0.999 |
+| **warm indoor light** | **0.551** |
+
+0.551 is far under the 0.93 threshold. A sunlit doorway and a lamp-lit hall
+differ in exactly this way, so the wanted person went silent the moment they
+walked from one gate's lighting into another's.
+
+The fix is grey-world white balance, estimated from the scene **around** the
+person — never from the person, which would neutralise the colour being
+matched. It only works when both sides are corrected, so a white-balanced
+signature is stored only when enrolling **from a frame of the camera's own
+footage**, and is only ever compared with other white-balanced signatures.
+A standalone photo has no scene to judge the light from and is matched as before.
+
+Measured through the whole pipeline, on the test clip with the scene turned warm:
+
+| enrolled from | real person missed | strangers flagged |
+|---|---|---|
+| a photo | **33 / 33 (100%)** | 0 / 66 |
+| a frame of the footage | **11 / 33 (33%)** | 0 / 66 |
+
+A large improvement, and not a complete one: a third of sightings still fall
+under 0.93. On that clip a threshold of 0.585 would have caught every sighting
+with no false accepts — but the "strangers" there are recoloured copies of one
+person, and a threshold is not lowered on the strength of that. Measure it on
+your camera.
+
+**Enrol from footage whenever footage of the person exists.**
+
+---
+
+## 3. Using it
+
+### Enrol someone
+
+```bash
+# preferred — from a frame of this camera's own footage
+venv\Scripts\python.exe tools\enrol.py add-from-video --id w1 --label "Name" --video clip.mp4 --frame 40
+
+# from a photo, when no footage exists
+venv\Scripts\python.exe tools\enrol.py add --id w1 --label "Name" photo.jpg
+
+venv\Scripts\python.exe tools\enrol.py list
+venv\Scripts\python.exe tools\enrol.py remove --id w1
+venv\Scripts\python.exe tools\enrol.py check photo.jpg
+```
+
+`add-from-video` stores a white-balanced clothing signature as well, which is
+what keeps the match alive under different lighting (see *Lighting* above). If
+the frame holds more than one person it refuses to guess and lists each box;
+pass the right one with `--box x1,y1,x2,y2`.
+
+The tool reports which methods it could extract from each photo. A clothing
+signature is only taken from a **full-body** photo — from a head-and-shoulders
+mugshot the histogram would describe skin, hair and background, and would then
+match strangers. The first photo is copied to `DATA/watchlist_refs/<id>.jpg` and
+shown on the alert banner beside the live crop.
+
+### Run
+
+```bash
+venv\Scripts\python.exe crowd_master_v3.py
+```
+
+### Keys
+
+| key | does |
+|---|---|
+| `Y` | confirm the candidate on screen |
+| `U` | reject it |
+| `L` | hide the banner without judging it |
+| `J` | write the journey report now |
+
+`Y` and `U` require `CROWD_MASTER_OPERATOR` to be set to the reviewer's name. An
+unattributed decision about whether a person is wanted is not an audit trail.
+
+### API
+
+Same guard as the rest of the API — loopback only, or an explicit `X-API-Key`.
+These endpoints carry a person's route through a building, so if you move
+`API_HOST` off loopback, set a key first; the server refuses to start otherwise.
+
+```
+GET  /api/identity              capability, backends, counts, thresholds
+GET  /api/identity/alerts       recent alerts and how many are pending
+POST /api/identity/decide       index, is_match, operator (operator required)
+GET  /api/journeys              recent journeys + stitch statistics
+GET  /api/journeys/{uid}        one journey, with its route as text
+GET  /api/watchlist             entries — never the embeddings
+```
+
+### Settings
+
+| variable | default | meaning |
+|---|---|---|
+| `CROWD_MASTER_IDENTITY` | `1` | watchlist matching on/off |
+| `CROWD_MASTER_ID_FACE` | `1` | requires insightface |
+| `CROWD_MASTER_ID_REID` | `auto` | `1` forces it on a CPU-only install |
+| `CROWD_MASTER_ID_CLOTHING` | `1` | the workhorse at CCTV resolution |
+| `CROWD_MASTER_ID_GAIT` | `0` | experimental, corroboration only |
+| `CROWD_MASTER_ID_RATE` | `6` | watchlist checks per second |
+| `CROWD_MASTER_ID_ZOOM` | `1` | re-inspect at native resolution |
+| `CROWD_MASTER_JOURNEY` | `1` | build journeys |
+| `CROWD_MASTER_ALERT_SOUND` | `1` | siren on a new candidate |
+| `CROWD_MASTER_ALERT_HOLD` | `12` | seconds the banner stays up |
+| `CROWD_MASTER_ALERT_REPEAT` | `25` | quiet period per person |
+| `CROWD_MASTER_ALERT_WEBHOOK` | — | POST each candidate as JSON |
+| `CROWD_MASTER_OPERATOR` | — | reviewer's name, required to decide |
+
+---
+
+## 4. Following a person between gates
+
+A tracker ID is not a person. Measured on this project's footage the tracker
+issues **8.47 distinct IDs per person on screen**, with a mean unbroken run of 37
+frames. Ask "where did he go" using raw track IDs and the answer is a second and
+a half long.
+
+`journey.py` keeps a layer above the tracker: a person is a chain of track
+fragments stitched together by appearance, position and elapsed time. A person
+unseen for 0.1–3 s is a candidate; a new fragment continues their journey if it
+looks the same (similarity ≥ 0.95), is about the same size, and sits where they
+could have walked to — within two body heights per second of where their
+recent motion predicts.
+
+**On the project's real footage this produces no joins, by design** — see
+section 0, point 4. Lower thresholds were tried and checked by eye; most joins
+were between different people. Two defects were fixed along the way and stay
+fixed, because they matter on any camera where stitching can work:
+
+- A person only became a stitching candidate a full second after vanishing,
+  but trackers reissue an id within a few frames — so every new fragment
+  arrived before the person it belonged to was eligible. Candidates are now
+  everyone unseen for 0.1 s or more.
+- The distance limit was a fixed 600 px/s, which let a person "move" across
+  most of a 640-px frame in a second. It is now measured in the person's own
+  height, from where their motion predicts they would be.
+
+To evaluate stitching on your own camera, collect crops once with
+`tools/measure_real_pairs.py ... --cache crops.pkl`, then run
+`tools/measure_stitching.py crops.pkl <clip folder> joins.jpg 0.95,0.90,0.85`
+and look at the contact sheet it draws: each join is the old fragment's last
+crop beside the new fragment's first. Only lower the threshold if the joins at
+the lower value are right.
+
+Output looks like this:
+
+```
+Person #1 — Wanted Person A   seen 00:00:03-00:00:09  (6s, 2 fragments)
+  stitched across 1 break(s), weakest join 0.97
+00:00:03  Gate 1 entry
+00:00:04  Entrance Door
+00:00:06  Prayer Hall Front
+00:00:08  Gate 2 exit
+  => Gate 1 entry  |  Entrance Door -> Prayer Hall Front  |  Gate 2 exit
+```
+
+**Stitching is wrong in both directions.** It misses joins when someone is
+occluded too long or the light changes, and it makes wrong joins when two people
+dressed alike pass the same doorway seconds apart — which in a prayer hall full
+of white robes is not a corner case. Every join records the similarity that
+produced it, and `stats()` reports the join rate, so a journey can be audited
+instead of believed. A journey with joins is a reconstruction, not an
+observation.
+
+---
+
+## 5. Auto-zoom
+
+Detection runs on a downscaled frame. A person 94 px tall there may be 280 px
+tall in the original frame — pixels that were captured, discarded for speed, and
+are still sitting in memory. `AutoZoom` goes back for them and re-inspects the
+person at native resolution.
+
+Measured on a 1280×720 source, using eye-to-eye distance:
+
+| | inter-ocular |
+|---|---|
+| same scene downscaled to 640×360 | **30.1 px** |
+| cropped from the native frame | **60.7 px** |
+
+Exactly double — exactly the downscale ratio. The detail was thrown away by the
+resize and recovered by going back for it. That is the benefit, and it is real.
+
+**Upscaling the crop is not part of it.** That was assumed when this was written,
+and the measurement refused it:
+
+| | inter-ocular |
+|---|---|
+| native crop | 60.7 px |
+| native crop enlarged 3× | unchanged |
+| native crop at `imgsz=1280` | 53.8 px (worse) |
+
+The models resize their input to a fixed size regardless, so enlarging
+beforehand does nothing, and forcing a larger inference size made the estimate
+worse. Upscaling is off by default (`max_upscale=1.0`).
+
+Reproduce all of it on your own camera:
+
+```bash
+venv\Scripts\python.exe tools\measure_zoom.py clip.mp4
+```
+
+If the native row is still far below 90 px, face recognition on that camera is
+not a tuning problem — it needs the subject closer or a longer lens. On a
+640×360 camera there is nothing to go back for, and auto-zoom correctly changes
+nothing.
+
+---
+
+## 6. What this system will not do
+
+- **It never asserts an identity.** Output is a candidate with a score, for a
+  person to confirm or reject.
+- **The score is a similarity, not a probability of guilt.** 0.94 clothing
+  similarity means two crops of fabric matched. The banner prints which of the
+  two it is, next to the number.
+- **It never acts.** No door, no lock, no message to anyone outside. The entire
+  output is a sound, a banner, and a row in a log.
+- **Every enrolment, candidate and decision is written to
+  `DATA/identity_audit.csv` and `DATA/alerts.csv`**, append-only.
+
+A false positive here flags a person as wanted. That is a different class of
+consequence from miscounting a crowd, and the whole design is shaped around it.
+
+---
+
+## 7. When detection itself fails
+
+Found while testing this layer: a CUDA out-of-memory killed the detection thread
+mid-run, and the application carried on — window, HUD, CSV, API — publishing
+zeros. A dead producer and an empty room look identical from the outside, and
+the session report said "0 people, 0 gate crossings" as though the footage had
+been empty.
+
+The worker now survives a failed frame: it logs the error, drops the GPU cache,
+steps the inference resolution down, and retries. After ten consecutive failures
+it publishes `detection_error`, which appears as a red **DETECTION STOPPED**
+chip on screen and in `/api/status`.
+
+If you see that field set, every count in that response is the absence of
+detection, not a measurement — do not average those zeros into anything. The
+usual causes are another application holding the GPU, or a laptop GPU too small
+for the configured resolution; `CROWD_MASTER_DEVICE=cpu` will keep it running,
+slowly.

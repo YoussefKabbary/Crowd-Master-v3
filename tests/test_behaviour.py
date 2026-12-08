@@ -1,0 +1,191 @@
+"""Behaviour flags: each one must fire on what it describes and stay quiet on
+ordinary movement.
+
+Run:  venv\\Scripts\\python.exe tests\\test_behaviour.py
+
+Synthetic trajectories are used here on purpose — they test the definitions,
+which is all a unit test can do. How often each flag fires on real footage is a
+separate question, answered by tools/measure_behaviour.py.
+"""
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+import behaviour as bh                                       # noqa: E402
+
+FAILURES = []
+FPS = 25.0
+
+
+def check(name, ok, detail=""):
+    print(f"  {'PASS' if ok else 'FAIL'}  {name}" + (f"   [{detail}]" if detail else ""))
+    if not ok:
+        FAILURES.append(name)
+
+
+def person(cx, cy, h=100.0, aspect=2.5):
+    w = h / aspect
+    return np.array([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], np.float32)
+
+
+def run(mon, frames, zone_of=None, clock=None):
+    """frames: list of lists of (tid, box). Returns all events."""
+    out = []
+    for i, people in enumerate(frames):
+        if people:
+            boxes = np.array([b for _, b in people], np.float32)
+            ids = np.array([t for t, _ in people])
+        else:
+            boxes, ids = np.zeros((0, 4), np.float32), np.array([], int)
+        out += mon.update(boxes, ids, frame_id=i, zone_of=zone_of,
+                          at=i / FPS, clock=clock)
+    return out
+
+
+def kinds(events):
+    return sorted({e.kind for e in events})
+
+
+def test_running():
+    print("\n1. running")
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    walk = [[(1, person(100 + 50 * i / FPS, 200))] for i in range(75)]   # 0.5 h/s
+    check("a walk (0.5 body heights/s) is not running", not run(mon, walk))
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    jog = [[(1, person(100 + 300 * i / FPS, 200))] for i in range(75)]   # 3 h/s
+    ev = run(mon, jog)
+    check("a run (3 body heights/s) is flagged", kinds(ev) == ["running"],
+          ev[0].evidence if ev else "nothing")
+    check("and flagged once, not every frame", len(ev) == 1, f"{len(ev)} events")
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    far = [[(1, person(100 + 75 * i / FPS, 200, h=25))] for i in range(75)]  # 3 h/s, small
+    check("the same speed in body heights is flagged far from the camera",
+          kinds(run(mon, far)) == ["running"])
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    jump = [[(1, person(100 if i < 30 else 400, 200))] for i in range(60)]
+    check("a single box jump (tracker glitch) is not running",
+          not run(mon, jump))
+
+
+def test_fall():
+    print("\n2. fall")
+    mon = bh.BehaviourMonitor(enabled=["fall"])
+    frames = [[(1, person(300, 200, h=100, aspect=2.5))] for _ in range(60)]
+    frames += [[(1, person(300, 240, h=40, aspect=0.4))] for _ in range(60)]
+    ev = run(mon, frames)
+    check("upright, then wide and still for 2 s, is a fall",
+          kinds(ev) == ["fall"], ev[0].evidence if ev else "nothing")
+    mon = bh.BehaviourMonitor(enabled=["fall"])
+    stand = [[(1, person(300, 200))] for _ in range(150)]
+    check("standing still is not a fall", not run(mon, stand))
+    mon = bh.BehaviourMonitor(enabled=["fall"])
+    stoop = [[(1, person(300, 200, aspect=2.5 if (i // 10) % 2 else 1.2))]
+             for i in range(150)]
+    check("bending down and up again is not a fall", not run(mon, stoop))
+
+
+def test_loitering():
+    print("\n3. loitering")
+    mon = bh.BehaviourMonitor(enabled=["loitering"])
+    mon.LOITER_SEC = 4.0
+    stay = [[(1, person(300 + 5 * np.sin(i / 5), 200))] for i in range(150)]
+    ev = run(mon, stay)
+    check("staying within a small area past the limit is flagged",
+          kinds(ev) == ["loitering"], ev[0].evidence if ev else "nothing")
+    mon = bh.BehaviourMonitor(enabled=["loitering"])
+    mon.LOITER_SEC = 4.0
+    walk = [[(1, person(50 + 4 * i, 200))] for i in range(150)]      # 1 h/s
+    check("walking through is not loitering", not run(mon, walk))
+    mon = bh.BehaviourMonitor(enabled=["loitering"])
+    mon.LOITER_SEC = 4.0
+    arrive = ([[(1, person(50 + 4 * i, 200))] for i in range(75)]
+              + [[(1, person(350, 200))] for _ in range(150)])
+    check("walking in and then standing still is flagged",
+          kinds(run(mon, arrive)) == ["loitering"])
+
+
+def test_counter_flow():
+    print("\n4. counter-flow")
+    zone = lambda b: "Corridor"
+    mon = bh.BehaviourMonitor(enabled=["counter_flow"])
+    against = [[(1, person(500 - 100 * i / FPS, 200))] for i in range(60)]
+    check("off unless a zone is declared one-way",
+          not run(mon, against, zone_of=zone))
+    mon = bh.BehaviourMonitor(enabled=["counter_flow"],
+                              one_way_zones={"Corridor": (1, 0)})
+    check("moving against a one-way zone is flagged",
+          kinds(run(mon, against, zone_of=zone)) == ["counter_flow"])
+    mon = bh.BehaviourMonitor(enabled=["counter_flow"],
+                              one_way_zones={"Corridor": (1, 0)})
+    along = [[(1, person(100 + 100 * i / FPS, 200))] for i in range(60)]
+    check("moving with it is not", not run(mon, along, zone_of=zone))
+
+
+def test_tailgating():
+    print("\n5. tailgating")
+    mon = bh.BehaviourMonitor(enabled=["tailgating"])
+    ev = mon.update(np.zeros((0, 4)), None, crossings=[(1, 2, "entry")], at=0.0)
+    ev += mon.update(np.zeros((0, 4)), None, crossings=[(2, 2, "entry")], at=0.4)
+    check("off unless the gate is declared controlled", not ev)
+    mon = bh.BehaviourMonitor(enabled=["tailgating"], controlled_gates=[2])
+    ev = mon.update(np.zeros((0, 4)), None, crossings=[(1, 2, "entry")], at=0.0)
+    ev += mon.update(np.zeros((0, 4)), None, crossings=[(2, 2, "entry")], at=0.4)
+    check("two entries 0.4 s apart through a controlled gate are flagged",
+          kinds(ev) == ["tailgating"], ev[0].evidence if ev else "nothing")
+    mon = bh.BehaviourMonitor(enabled=["tailgating"], controlled_gates=[2])
+    ev = mon.update(np.zeros((0, 4)), None, crossings=[(1, 2, "entry")], at=0.0)
+    ev += mon.update(np.zeros((0, 4)), None, crossings=[(2, 2, "entry")], at=3.0)
+    check("3 s apart is not", not ev)
+
+
+def test_intrusion():
+    print("\n6. intrusion")
+    zone = lambda b: "Store room"
+    frames = [[(1, person(300, 200))] for _ in range(10)]
+    mon = bh.BehaviourMonitor(enabled=["intrusion"],
+                              restricted_zones={"Store room": ("22:00", "06:00")})
+    check("inside the restricted hours (02:30) is flagged",
+          kinds(run(mon, frames, zone, datetime(2026, 1, 1, 2, 30))) == ["intrusion"])
+    mon = bh.BehaviourMonitor(enabled=["intrusion"],
+                              restricted_zones={"Store room": ("22:00", "06:00")})
+    check("outside them (14:00) is not",
+          not run(mon, frames, zone, datetime(2026, 1, 1, 14, 0)))
+
+
+def test_queue():
+    print("\n7. the review queue")
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    run(mon, [[(1, person(100 + 300 * i / FPS, 200)),
+               (2, person(100 + 600 * i / FPS, 300))] for i in range(40)])
+    q = mon.pending()
+    check("strongest first", len(q) == 2 and q[0].severity >= q[1].severity,
+          ", ".join(f"{e.kind} {e.severity:.2f}" for e in q))
+    check("a verdict needs an operator name", not mon.review(0, False, ""))
+    check("a verdict is recorded", mon.review(0, False, "tester")
+          and mon.stats()["reviewed"] == 1)
+    check("nothing in the queue claims to be a prediction",
+          all(e.to_dict()["is_prediction"] is False for e in mon.queue))
+
+
+if __name__ == "__main__":
+    print("=" * 68)
+    print("BEHAVIOUR FLAGS — fire on what they describe, quiet otherwise")
+    print("=" * 68)
+    test_running()
+    test_fall()
+    test_loitering()
+    test_counter_flow()
+    test_tailgating()
+    test_intrusion()
+    test_queue()
+    print("\n" + "=" * 68)
+    if FAILURES:
+        print(f"{len(FAILURES)} FAILED: " + ", ".join(FAILURES))
+        raise SystemExit(1)
+    print("all checks passed")
+    raise SystemExit(0)
