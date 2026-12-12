@@ -1,11 +1,19 @@
-# Crowd Master
+# Crowd Master v3 — work in progress
+
+> **Not finished.** This is the development line after Crowd Master v2.2. The
+> counting, tracking and speed work is tested and measured (see "Speed" and
+> "Tests"). The watchlist identity matching is written but **not yet verified
+> against a measured false-accept rate**, so it must not be used to act on
+> anyone. For the finished, audited version see
+> [Crowd-Intelligence-System](https://github.com/YoussefKabbary/Crowd-Intelligence-System).
 
 Real-time crowd analytics for video files and live cameras: person detection and
 tracking, gate (door) entry/exit counting, per-zone occupancy, heatmaps, anomaly
 alerts with saved video clips, and a per-session PDF/CSV report.
 
-Built on YOLOv8 (detection + pose) with ByteTrack, PyTorch and OpenCV. Runs at
-roughly 20 detections/second on a laptop RTX 3050 at 960x540.
+Built on YOLOv8 (detection + pose) with ByteTrack, PyTorch and OpenCV. The whole
+detection pass takes about 30 ms per frame on a laptop RTX 3050, and about 20 ms
+with the optional TensorRT engines (see "Speed").
 
 ![Crowd Master running](docs/screenshot.jpg)
 
@@ -19,8 +27,7 @@ roughly 20 detections/second on a laptop RTX 3050 at 960x540.
 > It also adds **behaviour flags** — running, falls, loitering, counter-flow,
 > tailgating, intrusion — as a review queue rather than a prediction. See
 > **[BEHAVIOUR.md](BEHAVIOUR.md)**. And it fixes a tracker reset that had broken
-> the counting of people crossing a gate together; see
-> **[HANDOFF.md](HANDOFF.md)**, section 3.
+> the counting of people crossing a gate together.
 
 ## What it does
 
@@ -44,11 +51,11 @@ roughly 20 detections/second on a laptop RTX 3050 at 960x540.
 was measured on the hardware named beside it; `AUDIT.md` records what was broken
 and how each finding was reproduced.
 
-**v3, in progress** — watchlist identity matching (face / appearance
-re-identification / gait), gated on whether a camera's pixels actually support
-the method. Held back from this release deliberately: it is written but not yet
-verified against a measured false-accept rate, and it is not shipping until it
-is. Work in progress on the `phase3-identity` branch.
+**v3, in progress (this repository)** — watchlist identity matching (face /
+appearance re-identification / clothing / gait), gated on whether a camera's
+pixels actually support the method; journeys; behaviour flags; and the v2.2
+speed work. Identity matching is written but not yet verified against a measured
+false-accept rate, and it is not to be relied on until it is.
 
 ## Honest limits
 
