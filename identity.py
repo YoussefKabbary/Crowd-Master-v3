@@ -30,6 +30,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import threading
 import time
 from collections import defaultdict, deque
@@ -233,6 +234,25 @@ class ReIDBackend(Backend):
         """
         self.model = None
         self.available = False
+        # A TensorRT engine next to the ONNX file (tools/export_reid_trt.py)
+        # runs on the GPU without onnxruntime-gpu. Measured on 172 glasgow
+        # crops: 10.6 ms per person against 47.4 ms for ONNX on the CPU, load
+        # 0.4 s against 6.9 s, same embeddings (cosine >= 0.9999) and the same
+        # pairs over the 0.80 threshold. CROWD_MASTER_TRT=0 turns it off.
+        engine = os.path.splitext(model)[0] + ".engine"
+        if (str(device).startswith("cuda") and os.path.exists(engine)
+                and os.getenv("CROWD_MASTER_TRT", "1") != "0"):
+            try:
+                from ultralytics.trackers.utils.reid import ReID
+                self.model = ReID(engine, device=device)
+                self.available = True
+                if logger:
+                    logger.info("Identity: ReID on the GPU (TensorRT engine %s)", engine)
+                return
+            except Exception as e:
+                self.model = None
+                if logger:
+                    logger.info(f"Identity: ReID engine {engine} unusable ({e})")
         try:
             import onnxruntime as ort
             providers = ort.get_available_providers()
