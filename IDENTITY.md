@@ -46,7 +46,8 @@ The second missed by 0.001, which is noise, not a margin; tuning to it would be
 fitting one sample.
 
 The first end-to-end run of the full application was invalid. Its tracker ids
-were being reset every frame by a warm-up bug (see HANDOFF.md), so each burst
+were being reset every frame by a warm-up bug (the warm-up track() call used
+persist=False, which ultralytics then applied to every later call), so each burst
 mixed sightings of different people. **Re-run with the tracker fixed:** one
 alert was raised, and it was wrong. It flagged a woman in black whose box also
 held the purple sleeve of the enrolled man walking beside her (0.943 against

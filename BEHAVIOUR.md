@@ -77,8 +77,9 @@ from a crowd. That is also when it is worth noticing.
   over the whole history, so walking in widened it past the limit permanently.
   Only the last 60 s count now.
 
-And one that was not in this module but broke it — see HANDOFF.md, *the tracker
-reset*. Before that fix, real footage produced ten "runners" at 6–29 body
+And one that was not in this module but broke it — *the tracker
+reset* (the warm-up used persist=False, so track ids restarted every frame).
+Before that fix, real footage produced ten "runners" at 6–29 body
 heights/s in the first second.
 
 ---
