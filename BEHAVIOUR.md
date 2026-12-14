@@ -23,11 +23,13 @@ of worship, that means profiling worshippers.
 ## The flags
 
 Speeds and distances are measured in **body heights**, so one setting means the
-same thing near the camera and far from it.
+same thing near the camera and far from it. Every flag pauses while the view
+itself is moving — a pan, a zoom, a shaking camera, a train filling the frame —
+because positions measured then mean nothing (see *Across ten scenes*).
 
 | flag | fires when | default |
 |---|---|---|
-| `running` | median step speed ≥ 2 body heights/s, held for 0.6 s | on |
+| `running` | median step speed ≥ 2 body heights/s, held for 0.6 s, person ≥ 48 px tall | on |
 | `fall` | an upright box (height/width ≥ 1.6) turns wide (≤ 0.9) and stays still for 1.5 s | on |
 | `loitering` | one tracked person stays within 1.5 body heights for 60 s | on |
 | `counter_flow` | moving ≥ 120° against a zone's declared direction for 1 s | **silent until a zone is declared one-way** |
@@ -64,6 +66,52 @@ needs hours of footage from the target camera — see *Measuring* below.
 and 8.8 s at the longest, so no id ever survives the 60-second limit. Loitering
 needs one id for the whole dwell, which happens only for people standing apart
 from a crowd. That is also when it is worth noticing.
+
+### Across ten scenes
+
+`tools/measure_scenes.py` ran the monitor over **606 s of footage from ten
+scenes** (listed in IDENTITY.md, section 0b). Nothing staged happens in any of
+them, so every flag is either a false alarm or harmless behaviour.
+
+The first run raised **20 "running" flags. All 20 were false, checked by eye**,
+and they fell into three kinds:
+
+| kind | flags | example |
+|---|---|---|
+| the view itself moving | 14 | a hand-held tour of a metro station; trains filling the view |
+| people too small to measure | 3 | ~25-px people on a metro platform: box jitter divided by a tiny height reads as speed |
+| pictures of people on vehicles | 4 | a cyclist printed on a moving bus; an advertisement on a train |
+
+Two changes came out of it:
+
+- **A camera-motion check.** Corners outside every person box are tracked from
+  one sample to the next. When the median background shift exceeds 0.5% of the
+  frame width per 1/12 s, the view is moving. While it moves, and for 0.6 s
+  after, histories are dropped and no flag is raised. It paused **0%** of frames
+  on every fixed camera. It paused 4% on the Glasgow street (buses filling the
+  view), 31% on the Shibuya clip (an edited compilation with cuts and
+  dissolves), 45% on a roller-coaster ride, and 100% on the hand-held tour. For
+  a PTZ camera this matters most: while it pans, everyone in view appears to
+  run.
+- **No speed-based flag on a person under 48 px tall.** Two or three pixels of
+  jitter per step reads as 1–1.4 body heights/s on a 25-px person, and under
+  0.75 on a 48-px one.
+
+**After both changes: 4 flags in 606 s**, from 20. That is measured on the same
+footage that suggested the changes, so it is not an independent test. What is
+left:
+
+- **The bus advertisement**, twice — the same moment at 1080p and at 720p. It is
+  a picture of a cyclist on a moving bus. It is deliberately not filtered. The
+  only filter in reach is "running people have upright boxes", and with no
+  footage of real runners to check it on, it could just as well silence real
+  runners. A false alarm in a review queue costs less than a missed one.
+- **Two walkers in the Shibuya crowd**, one under an umbrella, at 2.0 and
+  2.8 body heights/s. That is two in 58 s of a very dense crossing, about 120
+  an hour. **In crowds that dense, expect false "running" flags at that rate.**
+
+No other flag fired. Nobody fell, and no tracker id lived 60 s in any clip, so
+loitering could not be tested on this footage either.
 
 ---
 
@@ -122,5 +170,6 @@ bound on the review load an operator would carry.
 ..\crowd-master-v2\venv\Scripts\python.exe tests\test_behaviour.py
 ```
 
-23 checks: each flag fires on what it describes and stays quiet on ordinary
-movement.
+28 checks: each flag fires on what it describes and stays quiet on ordinary
+movement; a panning camera raises nothing; a 25-px person is not judged on
+speed.

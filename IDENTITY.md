@@ -91,6 +91,116 @@ code:** a face-capable camera placed for it (subject within ~1.2 m at 1080p, or
 
 ---
 
+## 0b. The same measurements across ten scenes
+
+Section 0 is one camera. To test whether it holds elsewhere,
+`tools/measure_scenes.py` was run over **606 seconds of footage from ten
+scenes**, all ordinary public video:
+
+- the four promenade clips
+- Buchanan Street, Glasgow, at 1080p and at 720p
+- the Shibuya crossing (1080p) — an edited compilation, with cuts and
+  dissolves between several camera positions, so not a single fixed camera
+- two metro stations
+- a "shopping mall" clip that turned out to be mostly a roller-coaster ride
+  filmed from the car — a moving camera, kept as a test of the motion check
+- four Intel test clips: an office room, people crossing one at a time, a store
+  aisle, and people walking towards the camera
+
+It reports one table per scene (the full run is in
+`docs/measurements/scenes-2026-12-14.md`); the lines that matter are below. Ground truth is the same as in section 0. The genuine pairs are one
+person continuously in view, so every "same person" figure is a best case. A
+reference taken on another day, in other clothes, does worse.
+
+**Faces: not one scene supports identification.** The best was the Intel clip
+made for face analytics, with people walking straight at the camera: eyes
+**15 px apart** at the median and 32 px at the 90th percentile. Identification
+needs about 90. Glasgow at 1080p gave 9 px. A face watchlist needs a camera
+placed for faces. A better stock camera does not get there.
+
+**Separation is a property of the scene, and it varies about threefold.**
+Burst d' with ReID and clothing fused:
+
+| scene | burst d' (fused) |
+|---|---|
+| store aisle | 5.55 |
+| Glasgow 1080p / 720p | 5.05 / 4.90 |
+| face-on walkers (Intel) | 3.03 |
+| Shibuya | 2.88 |
+| promenade, four clips | 2.33 – 3.66 |
+| office room (Intel) | 1.03 |
+
+The office room fails for a reason worth knowing. People in grey and black
+crossed an orange wooden floor. The clothing histogram ignores unsaturated
+pixels by design, so what was left in every box was floor. White balance
+estimated from a scene that is mostly orange floor made it worse: d' 0.04.
+**Clothing colour cannot tell apart people in black, grey and white.**
+
+**How long appearance holds a person also depends on the scene.** Same person
+still over the shipped ReID threshold 4–10 s later:
+
+| scene | still over the threshold |
+|---|---|
+| promenade | 0 – 1% |
+| office room, face-on walkers | 0% |
+| Shibuya | 37% (n 19) |
+| store aisle | 38% |
+| Glasgow | 48 – 51% |
+| people crossing one at a time | 71% |
+
+It fades fast where a person's look on camera keeps changing: walking towards
+the camera (size and view change), or occluded in a dense crowd. It lasts where
+people cross the view sideways at a steady size and stay unobstructed.
+
+**The shipped thresholds transfer.** They were set to 1% on the promenade. On
+every other scene with enough pairs, strangers over the **fused** threshold
+stayed at **2% or less**. Single methods reached 4–5% in places: clothing on the
+face-on walkers, white-balanced clothing in the office room. Fusion is the rule
+to rely on.
+
+**Search holds up in large crowds.** In the two scenes with big galleries, the
+real person's place among every other person in the clip:
+
+| scene | gallery | top 5, 0.5–1 s | top 5, 4–10 s | chance |
+|---|---|---|---|---|
+| Glasgow | 160 – 174 people | 90 – 92% | 67 – 74% | 3% |
+| Shibuya | ~180 people | 99% | 67% (n 6) | 3% |
+
+In scenes with a handful of people the chance level is too high for the figure
+to mean anything.
+
+**Resolution bought little.** The same Glasgow footage at 1080p and at 720p:
+
+| | 1080p | 720p |
+|---|---|---|
+| eye distance | 9.1 px | 6.3 px |
+| burst d' (fused) | 5.05 | 4.90 |
+| still over threshold, 4–10 s | 51% | 48% |
+| search | — | about the same |
+
+What separates Glasgow from the promenade is mostly the scene itself: people
+are larger in frame, move sideways and are less occluded.
+
+**So the answer to "does the watchlist alarm work?" is: it depends on the
+camera, and the tool now measures which case you are in.** Two kinds of camera
+showed up in this footage:
+
+- **Low-resolution, crowded, people walking towards the camera** (the
+  promenade). An alarm does not work, and search is the useful mode.
+- **Higher-resolution, people crossing sideways, little occlusion** (Glasgow,
+  the store aisle). Strangers stay under the thresholds, and the same person is
+  still above them 4–10 seconds later about half the time. An alarm for "the
+  person seen a moment ago is back" is plausible there.
+
+It is still not identification from a photograph taken on another day. Run the
+tool on footage from your own camera before deciding which case you are in:
+
+```bash
+..\crowd-master-v2\venv\Scripts\python.exe tools\measure_scenes.py clip1.mp4 clip2.mp4 --out scenes.md
+```
+
+---
+
 ## 1. What your camera can support
 
 Identification methods need different amounts of image detail, and no model
@@ -131,6 +241,12 @@ Frame times on this machine vary enormously with load — the same build measure
 108 ms idle, 218 ms with other work running, and 616 ms while the GPU was under
 pressure. Treat any single figure as indicative and compare rows from the same
 sitting, never across sessions.
+
+*Later, with TensorRT engines and the v2.2 detection changes:* on the Glasgow
+street at 720p, about 19 people in view, everything on (matching with ReID,
+journeys, behaviour) runs at **68 ms a frame**, against 55 ms with identity off.
+Before a fix it ran at 749 ms. White balance converted the whole frame for every
+person's journey signature, and the slowdown fed itself (HANDOFF, section 4).
 
 Two things follow from this, and both are now the default:
 
