@@ -573,6 +573,24 @@ class AutoZoom:
         return crop, box_in_crop, scale
 
 
+# Sightings in a burst are taken about this many times a second. The burst
+# thresholds were calibrated on sightings 2 frames apart at 24 fps, i.e. 1/12 s.
+SIGHTINGS_PER_SEC = 12.0
+
+
+def burst_frame_step(fps: float) -> int:
+    """Frames between burst sightings at this frame rate (about 1/12 s).
+
+    A fixed step of 2 frames made a six-sighting burst last 0.2 s on a 60 fps
+    camera and 1.2 s on a 10 fps one — and the thresholds it is judged against
+    were measured on half-second bursts. Footage in this project runs at 10 to
+    60 fps, so the step follows the frame rate.
+    """
+    if not fps or fps <= 0:
+        return 2
+    return max(1, int(round(fps / SIGHTINGS_PER_SEC)))
+
+
 def _mean_unit(vecs) -> Optional[np.ndarray]:
     """Mean of unit-normalised vectors, renormalised. None if nothing usable."""
     vecs = [np.asarray(v, np.float32) for v in vecs if v is not None]
@@ -1079,20 +1097,23 @@ class IdentitySupervisor:
     """
 
     SIGNATURE_EVERY_SEC = 0.5     # appearance refresh per track, for stitching
-    # A burst is six sightings two frames apart — about half a second, inside
-    # the ~1.5 s a tracker id survives on this footage. Spacing them further
+    # A burst is six sightings about 1/12 s apart — half a second, inside the
+    # ~1.5 s a tracker id survives on crowded footage. Spacing them further
     # apart measured no better and most tracks did not live long enough to
     # finish. Several bursts run at once so a crowd is not served one person
-    # at a time.
-    BURST_FRAME_STEP = 2
+    # at a time. Both intervals are times, converted with the video's frame
+    # rate: as frame counts they meant different things on every camera.
     MAX_BURSTS = 4
-    BURST_TIMEOUT_FRAMES = 24     # a burst whose track vanishes is abandoned
+    BURST_TIMEOUT_SEC = 1.0       # a burst whose track vanishes is abandoned
     FACE_EVERY_SEC = 1.0          # face stays single-frame: it identifies
 
     def __init__(self, engine: "IdentityEngine", journey=None, alerts=None,
                  checks_per_sec: float = 6.0, autozoom: Optional[AutoZoom] = None,
-                 logger=None):
+                 logger=None, video_fps: float = 24.0):
         self.engine = engine
+        self.burst_step = burst_frame_step(video_fps)
+        self.burst_timeout = max(2, int(round(
+            (video_fps if video_fps and video_fps > 0 else 24.0) * self.BURST_TIMEOUT_SEC)))
         self.journey = journey
         self.alerts = alerts
         self.autozoom = autozoom
@@ -1180,7 +1201,7 @@ class IdentitySupervisor:
             self._advance(tid, frame, boxes[i], frame_id)
 
         for tid in [t for t, b in self._bursts.items()
-                    if frame_id - b["last"] > self.BURST_TIMEOUT_FRAMES]:
+                    if frame_id - b["last"] > self.burst_timeout]:
             self._bursts.pop(tid, None)
             self.bursts_abandoned += 1
 
@@ -1193,7 +1214,7 @@ class IdentitySupervisor:
                  frame_id: int) -> None:
         """Add a sighting to a running burst; decide when it is complete."""
         b = self._bursts[tid]
-        if frame_id - b["last"] < self.BURST_FRAME_STEP:
+        if frame_id - b["last"] < self.burst_step:
             return
         b["last"] = frame_id
         s = self.engine.sighting(frame, box)

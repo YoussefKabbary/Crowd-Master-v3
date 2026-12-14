@@ -233,7 +233,7 @@ def cmd_add_from_video(args) -> int:
     # live system samples a burst, so the reference is built like the
     # sightings it will be compared with. Matched by overlap with the previous
     # box; if they are lost, enrol from what was collected.
-    burst = _follow(args.video, args.frame, box, eng.TRACKLET_SIGHTINGS, step=2)
+    burst = _follow(args.video, args.frame, box, eng.TRACKLET_SIGHTINGS)
     if len(burst) < 2:
         burst = [(frame, box)]
     counts = eng.enrol_from_frames(args.id, args.label, burst, note=args.note)
@@ -269,12 +269,18 @@ def _iou(a, b) -> float:
     return inter / ua if ua > 0 else 0.0
 
 
-def _follow(video, start, box, n, step=2, min_iou=0.3):
-    """(frame, box) for the same person at start, start+step, ... up to n times."""
+def _follow(video, start, box, n, step=None, min_iou=0.3):
+    """(frame, box) for the same person at start, start+step, ... up to n times.
+
+    The step defaults to the live system's burst interval at this clip's frame
+    rate, so the reference is sampled the way live sightings will be.
+    """
     import numpy as np
     from ultralytics import YOLO
     det = YOLO(str(ROOT / "yolov8s.pt"))
     cap = cv2.VideoCapture(str(video))
+    if step is None:
+        step = idm.burst_frame_step(cap.get(cv2.CAP_PROP_FPS) or 24.0)
     out, prev = [], np.asarray(box, np.float32)
     for k in range(n):
         cap.set(cv2.CAP_PROP_POS_FRAMES, start + k * step)

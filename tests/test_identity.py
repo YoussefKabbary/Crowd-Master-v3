@@ -372,6 +372,14 @@ def test_burst_decisions() -> None:
               hit is not None and hit.method == "reid+clothing",
               f"{hit.method} {hit.score:.2f} sd" if hit else "missed")
 
+    # A burst is a span of time, not a number of frames: the thresholds were
+    # measured on sightings 1/12 s apart, and cameras here run at 10-60 fps.
+    steps = {fps: idm.burst_frame_step(fps) for fps in (10, 24, 30, 60)}
+    spans = {fps: 5 * st / fps for fps, st in steps.items()}   # six sightings
+    check("a six-sighting burst spans about half a second at any frame rate",
+          all(0.3 <= sp <= 0.6 for sp in spans.values()),
+          ", ".join(f"{f} fps {sp:.2f} s" for f, sp in spans.items()))
+
 
 # ══════════════════════════════════════════════════════════════
 if __name__ == "__main__":

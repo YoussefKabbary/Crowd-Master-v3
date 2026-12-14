@@ -4892,7 +4892,7 @@ def run(cfg: Config):
                 identity_sup = _id.IdentitySupervisor(
                     identity_engine, journey=journey_tracker, alerts=alert_mgr,
                     checks_per_sec=cfg.IDENTITY_CHECKS_PER_SEC,
-                    autozoom=zoom, logger=logger)
+                    autozoom=zoom, logger=logger, video_fps=fps)
                 result.id_backends = sorted(identity_engine.backends)
 
                 # State plainly, at startup, what this camera can and cannot do.
