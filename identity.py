@@ -1023,14 +1023,19 @@ class IdentityEngine:
         # is precisely what the correction repairs. The journey EMA would be
         # corrupted by mixing balanced and plain vectors; a person whose box
         # fills the frame gets plain signatures, consistently, from the start.
+        #
+        # One kind of vector per session. This used to fall back to ReID when a
+        # box was too small for clothing, so one person's journey could receive
+        # a 384-value clothing vector and then a 512-value ReID one. Blending
+        # the two raised, the exception took down the whole identity pass, and
+        # it went on failing every frame after: on a busy street, matching and
+        # journeys stopped 19 s into the clip. ReID is used only when there is
+        # no clothing backend at all.
         cloth = self.backends.get("clothing")
         if cloth is not None:
             if ClothingBackend.scene_gains(frame, box) is not None:
-                vec = cloth.embed_balanced(frame, box)
-            else:
-                vec = cloth.embed(frame, box)
-            if vec is not None:
-                return vec
+                return cloth.embed_balanced(frame, box)
+            return cloth.embed(frame, box)
         reid = self.backends.get("reid")
         return reid.embed(frame, box) if reid is not None else None
 

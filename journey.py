@@ -220,9 +220,13 @@ class JourneyTracker:
             p.last_h = h
             if signature is not None:
                 # Slow EMA: the signature should describe the person across the
-                # whole journey, not whichever crop arrived last.
-                p.signature = (signature if p.signature is None
-                               else 0.9 * p.signature + 0.1 * signature)
+                # whole journey, not whichever crop arrived last. A vector of
+                # another kind (another length) cannot be blended in, and
+                # trying raised inside the identity pass, so it is ignored.
+                if p.signature is None:
+                    p.signature = signature
+                elif p.signature.shape == signature.shape:
+                    p.signature = 0.9 * p.signature + 0.1 * signature
             if zone and zone != p.zone:
                 p.zone = zone
                 p.events.append(Event("zone", zone, t, frame_id))
