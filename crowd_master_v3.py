@@ -2038,6 +2038,7 @@ class VideoPlayerThread(threading.Thread):
         # to bound a batch run. frames_served counts every frame ever delivered.
         self.frames_served = 0
         self.ended         = threading.Event()
+        self.failed: Optional[BaseException] = None
         self.loop          = bool(getattr(cfg, "LOOP_VIDEO", True))
         self.total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         self.display_queue = queue.Queue(maxsize=2)
@@ -2055,6 +2056,19 @@ class VideoPlayerThread(threading.Thread):
         self.seek(self.frame_id + int(seconds * self.fps))
 
     def run(self):
+        # A player that died used to leave the app running for ever on its last
+        # frame: the main loop stops on 'ended', which only a clean end of file
+        # set. Seen as an out-of-memory error on the first read, with the
+        # process still alive ten minutes later.
+        try:
+            self._play()
+        except Exception as e:
+            self.failed = e
+            logger.error(f"Video player failed: {e!r} — stopping.")
+        finally:
+            self.ended.set()
+
+    def _play(self):
         deadline = time.perf_counter()
         while not self._stop.is_set():
             with self._seek_lock:
@@ -5170,7 +5184,8 @@ def run(cfg: Config):
             continue
 
         if player.ended.is_set() and player.display_queue.empty():
-            logger.info("End of source reached — stopping.")
+            if player.failed is None:
+                logger.info("End of source reached — stopping.")
             quit_flag = True
             continue
 
