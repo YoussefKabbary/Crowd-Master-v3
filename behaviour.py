@@ -84,6 +84,13 @@ class BehaviourMonitor:
     # running
     RUN_HEIGHTS_PER_SEC = 2.0        # a brisk walk is ~0.5, a jog ~1.5-2
     RUN_WINDOW_SEC = 0.6             # sustained over this long, not a single jump
+    # Speed is measured in body heights, so box jitter is divided by the box's
+    # height: two or three pixels of jitter a step at 12 steps a second reads
+    # as 1-1.4 body heights/s on a 25-px person and under 0.75 on a 48-px one.
+    # On a metro platform where people were ~25 px tall, three people walking
+    # normally were flagged as running for exactly this reason. Speed-based
+    # flags are not raised below this height.
+    SPEED_MIN_HEIGHT_PX = 48.0
     # fall
     FALL_UPRIGHT_ASPECT = 1.6        # h / w before: clearly standing
     FALL_DOWN_ASPECT = 0.9           # h / w after: wider than tall
@@ -123,6 +130,9 @@ class BehaviourMonitor:
         self._t0 = time.monotonic()
         self._ext_t: Optional[float] = None
         self._csv = Path(data_dir) / "behaviour_events.csv" if data_dir else None
+        self.camera = CameraMotion()
+        self.frames_camera_moving = 0
+        self.frames_seen = 0
 
     def now(self) -> float:
         return self._ext_t if self._ext_t is not None else time.monotonic() - self._t0
@@ -144,9 +154,23 @@ class BehaviourMonitor:
                frame_id: int = 0, zone_of=None,
                crossings: Sequence[Tuple[int, int, str]] = (),
                at: Optional[float] = None,
-               clock: Optional[datetime] = None) -> List[BehaviourEvent]:
-        """Feed one frame of tracked boxes. Returns events raised this frame."""
+               clock: Optional[datetime] = None,
+               frame: Optional[np.ndarray] = None) -> List[BehaviourEvent]:
+        """Feed one frame of tracked boxes. Returns events raised this frame.
+
+        Pass the frame itself to have camera motion checked: while the camera
+        pans, zooms or shakes — or a train fills the view — every position
+        moves with it, and nothing measured from positions means anything. On
+        twenty clips of real footage, 14 of the 20 "running" flags raised were
+        exactly this. While the view is moving, histories are dropped and no
+        flag is raised; they resume once it has been still for a moment.
+        """
         t = self.now() if at is None else at
+        self.frames_seen += 1
+        if frame is not None and self.camera.update(frame, boxes, t):
+            self.frames_camera_moving += 1
+            self._hist.clear()
+            return []
         new: List[BehaviourEvent] = []
         live = set()
         if track_ids is not None:
@@ -203,7 +227,7 @@ class BehaviourMonitor:
                 steps = [math.hypot(b[1] - a[1], b[2] - a[2]) / max(b[0] - a[0], 1e-3)
                          for a, b in zip(win, win[1:])]
                 speed = float(np.median(steps)) / max(hmed, 1.0)
-                if speed >= self.RUN_HEIGHTS_PER_SEC:
+                if speed >= self.RUN_HEIGHTS_PER_SEC and hmed >= self.SPEED_MIN_HEIGHT_PX:
                     e = emit("running", speed / (2 * self.RUN_HEIGHTS_PER_SEC),
                              f"{speed:.1f} body heights/s over {dt:.1f} s")
                     if e:
@@ -254,7 +278,7 @@ class BehaviourMonitor:
                 vy = (win[-1][2] - win[0][2]) / dt
                 hmed = float(np.median([p[4] for p in win]))
                 speed = math.hypot(vx, vy) / max(hmed, 1.0)
-                if speed >= self.COUNTER_MIN_HEIGHTS_PER_SEC:
+                if speed >= self.COUNTER_MIN_HEIGHTS_PER_SEC and hmed >= self.SPEED_MIN_HEIGHT_PX:
                     ax, ay = self.one_way[zone]
                     cos = (vx * ax + vy * ay) / max(math.hypot(vx, vy), 1e-6)
                     if cos <= self.COUNTER_MIN_COS:
@@ -365,8 +389,69 @@ class BehaviourMonitor:
                 "pending": sum(1 for e in self.queue if e.reviewed is None),
                 "reviewed": len(reviewed),
                 "confirmed_real": sum(1 for e in reviewed if e.reviewed),
+                "frames_camera_moving": self.frames_camera_moving,
+                "frames_seen": self.frames_seen,
                 "enabled": sorted(self.enabled),
             }
+
+
+class CameraMotion:
+    """Is the view itself moving? Background motion with people masked out.
+
+    Tracks corners outside every person box from one sample to the next and
+    takes the median shift: people walking do not move it, a pan, a zoom, a
+    hand-held camera or a passing train that fills the frame does. Measured on
+    real footage, as a share of frame width per 1/12 s:
+
+        fixed cameras (promenade, store aisle, four Intel test clips)   ~0%
+        a street with buses passing (Glasgow)                    1% of steps over 0.5%
+        a metro platform as trains came and went (Madavara)     12% of steps over 0.5%
+        a hand-held tour (Majerhat)                             96% of steps over 0.5%
+
+    Every flag raised during motion on that footage was false. It matters for
+    a PTZ camera above all: every person in view appears to run while it pans.
+    """
+
+    WIDTH = 640                     # work on a copy this wide
+    SAMPLES_PER_SEC = 12.0
+    SHIFT_LIMIT = 0.005             # share of width per 1/12 s
+    HOLD_SEC = 0.6                  # stay "moving" this long after the last moving step
+    MIN_POINTS = 15
+
+    def __init__(self):
+        self._prev = None           # (gray, mask, t)
+        self._moving_until = -1e9
+        self.last_shift = 0.0
+
+    def update(self, frame: np.ndarray, boxes, t: float) -> bool:
+        """True while the view is moving (or moved within HOLD_SEC)."""
+        import cv2
+        if self._prev is not None and t - self._prev[2] < 1.0 / self.SAMPLES_PER_SEC:
+            return t < self._moving_until
+        h, w = frame.shape[:2]
+        s = self.WIDTH / float(w)
+        small = cv2.resize(frame, (self.WIDTH, max(1, int(round(h * s)))))
+        gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        mask = np.full(gray.shape, 255, np.uint8)
+        if boxes is not None:
+            for b in np.asarray(boxes, np.float32).reshape(-1, 4):
+                x1, y1, x2, y2 = (b * s).astype(int)
+                mask[max(0, y1):max(0, y2), max(0, x1):max(0, x2)] = 0
+        if self._prev is not None:
+            pg, pm, pt = self._prev
+            dt = max(t - pt, 1e-3)
+            pts = cv2.goodFeaturesToTrack(pg, 300, 0.01, 8, mask=pm)
+            if pts is not None and len(pts) >= self.MIN_POINTS:
+                nxt, st, _ = cv2.calcOpticalFlowPyrLK(pg, gray, pts, None)
+                good = st.ravel() == 1
+                if good.sum() >= self.MIN_POINTS:
+                    d = (nxt[good] - pts[good]).reshape(-1, 2)
+                    shift = float(np.hypot(*np.median(d, axis=0))) / self.WIDTH
+                    self.last_shift = shift / (dt * self.SAMPLES_PER_SEC)
+                    if self.last_shift > self.SHIFT_LIMIT:
+                        self._moving_until = t + self.HOLD_SEC
+        self._prev = (gray, mask, t)
+        return t < self._moving_until
 
 
 def _unit(v) -> Tuple[float, float]:

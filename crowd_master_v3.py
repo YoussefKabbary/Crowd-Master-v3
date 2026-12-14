@@ -2547,7 +2547,7 @@ class DetectionWorker(threading.Thread):
                     self.behaviour.update(
                         bo_t, ids_t, frame_id=frame_id,
                         zone_of=lambda b: self._zone_of(b, orig_w, orig_h),
-                        crossings=crossings)
+                        crossings=crossings, frame=frame)
                     st = self.behaviour.stats()
                     beh_state = {
                         "tracks": self.behaviour.flagged_tracks(),

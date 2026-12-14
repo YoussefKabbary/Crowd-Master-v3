@@ -61,7 +61,7 @@ def main() -> int:
             for tid in ids:
                 f0, _ = first_last.get(int(tid), (idx, idx))
                 first_last[int(tid)] = (f0, idx)
-            for ev in mon.update(boxes, ids, frame_id=idx, at=idx / fps):
+            for ev in mon.update(boxes, ids, frame_id=idx, at=idx / fps, frame=frame):
                 events.append((str(path), ev))
         cap.release()
         total_sec += (idx + 1) / fps

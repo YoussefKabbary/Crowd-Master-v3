@@ -63,7 +63,9 @@ def test_running():
           ev[0].evidence if ev else "nothing")
     check("and flagged once, not every frame", len(ev) == 1, f"{len(ev)} events")
     mon = bh.BehaviourMonitor(enabled=["running"])
-    far = [[(1, person(100 + 75 * i / FPS, 200, h=25))] for i in range(75)]  # 3 h/s, small
+    # 3 h/s at half the size. (At 25 px the height floor applies instead: box
+    # jitter alone reads as running there — see test_camera_motion.)
+    far = [[(1, person(100 + 150 * i / FPS, 200, h=50))] for i in range(75)]
     check("the same speed in body heights is flagged far from the camera",
           kinds(run(mon, far)) == ["running"])
     mon = bh.BehaviourMonitor(enabled=["running"])
@@ -157,8 +159,59 @@ def test_intrusion():
           not run(mon, frames, zone, datetime(2026, 1, 1, 14, 0)))
 
 
+def _texture(h=360, w=640, seed=0):
+    rng = np.random.default_rng(seed)
+    import cv2
+    img = (rng.random((h, w)) * 255).astype(np.uint8)
+    img = cv2.GaussianBlur(img, (0, 0), 3)
+    return cv2.normalize(img, None, 0, 255, cv2.NORM_MINMAX)
+
+
+def _shifted(img, dx):
+    import cv2
+    m = np.float32([[1, 0, dx], [0, 1, 0]])
+    return cv2.warpAffine(img, m, (img.shape[1], img.shape[0]),
+                          borderMode=cv2.BORDER_REFLECT)
+
+
+def test_camera_motion():
+    print("\n7. a moving camera, and people too small to measure")
+    base = _texture()
+    cam = bh.CameraMotion()
+    still = [cam.update(base, None, k / 12.0) for k in range(12)]
+    check("a still view is not moving", not any(still))
+    cam = bh.CameraMotion()
+    pan = [cam.update(_shifted(base, 8 * k), None, k / 12.0) for k in range(12)]
+    check("a pan of 8 px per 1/12 s is moving", all(pan[2:]),
+          f"last shift {cam.last_shift:.2%} of width")
+
+    # a big, clearly fast person while the camera pans: nothing is flagged
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    frames = [_shifted(base, 8 * i) for i in range(40)]
+    ev = []
+    for i in range(40):
+        box = person(100 + 300 * i / FPS, 200)
+        ev += mon.update(np.array([box]), np.array([1]), frame_id=i,
+                         at=i / FPS, frame=frames[i])
+    check("no running flag while the camera pans", not ev,
+          f"{mon.frames_camera_moving} of {mon.frames_seen} frames gated")
+
+    # the same runner with the camera still is flagged as before
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    ev = []
+    for i in range(40):
+        box = person(100 + 300 * i / FPS, 200)
+        ev += mon.update(np.array([box]), np.array([1]), frame_id=i,
+                         at=i / FPS, frame=base)
+    check("the same runner with a still camera is flagged", kinds(ev) == ["running"])
+
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    tiny = [[(1, person(100 + 75 * i / FPS, 200, h=25))] for i in range(75)]   # 3 h/s
+    check("a 25-px person is too small to judge speed on", not run(mon, tiny))
+
+
 def test_queue():
-    print("\n7. the review queue")
+    print("\n8. the review queue")
     mon = bh.BehaviourMonitor(enabled=["running"])
     run(mon, [[(1, person(100 + 300 * i / FPS, 200)),
                (2, person(100 + 600 * i / FPS, 300))] for i in range(40)])
@@ -182,6 +235,7 @@ if __name__ == "__main__":
     test_counter_flow()
     test_tailgating()
     test_intrusion()
+    test_camera_motion()
     test_queue()
     print("\n" + "=" * 68)
     if FAILURES:
