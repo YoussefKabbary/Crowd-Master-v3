@@ -440,8 +440,22 @@ class ClothingBackend(Backend):
         g = self.scene_gains(frame, box)
         if g is None:
             return None
-        balanced = np.clip(frame.astype(np.float32) * g, 0, 255).astype(np.uint8)
-        return self.embed(balanced, box)
+        # Correct only the pixels the histogram will read. This used to convert
+        # the whole frame to float, scale and clip it, once per person: on a
+        # 720p street with about 19 people in view that made the identity pass
+        # cost ~600 ms a frame. The result is pixel-for-pixel the same — the
+        # gains are per channel, so a pixel's corrected value does not depend
+        # on any other pixel.
+        H, W = frame.shape[:2]
+        x0, y0 = int(max(0, box[0])), int(max(0, box[1]))
+        x1 = int(min(W, math.ceil(float(box[2]))))
+        y1 = int(min(H, math.ceil(float(box[3]))))
+        if x1 - x0 < 1 or y1 - y0 < 1:
+            return None
+        sub = np.clip(frame[y0:y1, x0:x1].astype(np.float32) * g, 0, 255).astype(np.uint8)
+        local = np.array([box[0] - x0, box[1] - y0, box[2] - x0, box[3] - y0],
+                         dtype=np.float32)
+        return self.embed(sub, local)
 
     @staticmethod
     def scene_gains(frame: np.ndarray, box: np.ndarray) -> Optional[np.ndarray]:
@@ -1097,6 +1111,11 @@ class IdentitySupervisor:
     """
 
     SIGNATURE_EVERY_SEC = 0.5     # appearance refresh per track, for stitching
+    # At most this many journey signatures per frame, longest-waiting first.
+    # Without a cap the cost fed itself: once a frame took longer than 0.5 s,
+    # every person in view was due a signature on every frame, which kept the
+    # frame slow.
+    MAX_SIGNATURES_PER_FRAME = 6
     # A burst is six sightings about 1/12 s apart — half a second, inside the
     # ~1.5 s a tracker id survives on crowded footage. Spacing them further
     # apart measured no better and most tracks did not live long enough to
@@ -1156,6 +1175,9 @@ class IdentitySupervisor:
         tracked = [(i, int(t)) for i, t in enumerate(track_ids) if int(t) >= 0]
         cap_counts: Dict[str, int] = {}
         queue: List[Tuple[float, int, int]] = []       # (last check, idx, tid)
+        due = sorted((self._last_sig.get(tid, -1e9), tid) for _, tid in tracked
+                     if now - self._last_sig.get(tid, -1e9) >= self.SIGNATURE_EVERY_SEC)
+        sign_now = {tid for _, tid in due[:self.MAX_SIGNATURES_PER_FRAME]}
 
         for i, tid in tracked:
             self._seen_frames[tid] += 1
@@ -1165,7 +1187,7 @@ class IdentitySupervisor:
 
             if self.journey is not None:
                 sig = None
-                if now - self._last_sig.get(tid, -1e9) >= self.SIGNATURE_EVERY_SEC:
+                if tid in sign_now:
                     self._last_sig[tid] = now
                     sig = self.engine.signature(frame, boxes[i])
                 zone = zone_of(boxes[i]) if zone_of else ""
