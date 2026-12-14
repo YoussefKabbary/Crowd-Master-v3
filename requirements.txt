@@ -33,6 +33,5 @@ truststore==0.10.4       # use the OS certificate store; without it model
                          # downloads fail behind HTTPS-inspecting antivirus
 onnxruntime==1.29.0      # runs the ReID network. Swap for onnxruntime-gpu on
                          # CUDA — on CPU the ReID pass measured 232 ms/frame.
-# insightface            # OPTIONAL, face identification only. Not installed by
-#                        # default: face matching is the highest-consequence
-#                        # path here and should be a deliberate choice.
+# Face identification needs no package: two model files, downloaded on purpose
+# (IDENTITY.md, section 2). insightface is used instead if it is installed.

@@ -86,8 +86,10 @@ not change points 2–4: it makes short-range matching sharper, not long-range
 matching possible.
 
 **What would make the watchlist work is a different camera, not different
-code:** a face-capable camera placed for it (subject within ~1.2 m at 1080p, or
-~5 m at 4K with a narrow lens), or far fewer people per frame.
+code:** a face-capable camera placed for it (subject within about 3.5 m of a
+1080p camera with a typical 60° lens, 7 m at 4K, twice that with a 30° lens),
+or far fewer people per frame. Face matching itself is measured and works from
+30 px between the eyes — section 2.
 
 ---
 
@@ -112,11 +114,12 @@ It reports one table per scene (the full run is in
 person continuously in view, so every "same person" figure is a best case. A
 reference taken on another day, in other clothes, does worse.
 
-**Faces: not one scene supports identification.** The best was the Intel clip
-made for face analytics, with people walking straight at the camera: eyes
-**15 px apart** at the median and 32 px at the 90th percentile. Identification
-needs about 90. Glasgow at 1080p gave 9 px. A face watchlist needs a camera
-placed for faces. A better stock camera does not get there.
+**Faces: only the clip made for face analytics comes close.** With people
+walking straight at the camera, eyes were **15 px apart** at the median and
+32 px at the 90th percentile — so about one person-frame in ten reaches the
+30 px face matching needs (section 2; this table was taken against the old
+90 px gate, which none reached). Glasgow at 1080p gave 9 px. A face watchlist
+needs a camera placed for faces. A better stock camera does not get there.
 
 **Separation is a property of the scene, and it varies about threefold.**
 Burst d' with ReID and clothing fused:
@@ -209,20 +212,21 @@ the pixels actually support are allowed to run.
 
 | method | needs | what a match licenses you to say |
 |---|---|---|
-| `face` | 90 px between the eyes | "this is that person" |
+| `face` | 30 px between the eyes | "this is that person" |
 | `reid` | 96 px person height | "this is the same body I saw before" |
 | `clothing` | 48 px person height | "dressed the same, this session, this light" |
 | `gait` | 128 px + a full walking cycle | corroboration only, never alone |
 
 Measured on this project's own 640×360 CCTV clip: **3.2 px** between the eyes
 (median), **94 px** person height. So on that footage face matching is
-impossible — off by a factor of 28 — ReID is just out of reach, and clothing is
-the only method available. The system says so at startup rather than returning
-silence you could mistake for "nobody here is wanted".
+impossible — off by a factor of nine — ReID is just out of reach, and clothing
+is the only method available. The system says so at startup rather than
+returning silence you could mistake for "nobody here is wanted": it logs how
+close a face must come to this camera to be matched.
 
-Face recognition needs a camera placed for it: subject within **~1.2 m at
-1080p**, or **~5 m at 4K with a narrow lens**. That is a deployment decision, not
-a code change.
+Face recognition needs a camera placed for it: subject within **about 3.5 m
+of a 1080p camera** with a typical 60° lens, **7 m at 4K**, twice that with a
+30° lens. That is a deployment decision, not a code change.
 
 ---
 
@@ -263,9 +267,75 @@ footage (section 0), **ReID separates people better than clothing** — d' 2.20
 against 1.76 per frame, 3.29 against 2.62 over a burst. Skipping it on a CPU-only
 install is a decision about cost, and it costs accuracy.
 
-**Face matching needs `pip install insightface`,** deliberately not preinstalled.
-It is the highest-consequence part of the system and should be switched on by a
-decision.
+**Face matching is built in and needs two model files,** deliberately not
+bundled: OpenCV's YuNet face detector (`face_detection_yunet_2023mar.onnx`, MIT
+licence, 0.2 MB) and the ArcFace recogniser from InsightFace's buffalo_l pack
+(`w600k_r50.onnx`, 174 MB — InsightFace licenses these weights for
+non-commercial research only; check that before any other use). Put both next
+to `identity.py`:
+
+```powershell
+curl.exe -L -o face_detection_yunet_2023mar.onnx https://huggingface.co/opencv/face_detection_yunet/resolve/main/face_detection_yunet_2023mar.onnx
+curl.exe -L -o buffalo_l.zip https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
+tar -xf buffalo_l.zip w600k_r50.onnx
+venv\Scripts\python.exe tools\export_face_trt.py w600k_r50.onnx
+```
+
+The last line builds a TensorRT engine in about two minutes: ArcFace then takes
+8 ms a face on the GPU instead of 75 ms on the CPU, and its embeddings agree
+with the ONNX model's to a cosine of 0.99994. If the `insightface` package is
+installed instead, it is used. Either way, face matching is the
+highest-consequence part of the system and is switched on by a decision.
+
+### Faces — measured on ChokePoint
+
+ChokePoint (NICTA, CC BY-NC 4.0) films 25 people walking through a doorway
+towards three cameras above it, 800×600, and labels every face with who it is
+and where the eyes are. Each person was enrolled from the five closest frames
+of one recording, and every face in a second recording — from all three
+cameras, two of them looking from the side — was matched against all 25:
+3,409 faces, 81,792 comparisons between different people, through the app's
+own face code (`tools/measure_faces.py`).
+
+| eyes apart | faces | found | right person ranked first | matched at 0.72 |
+|---|---|---|---|---|
+| 15–20 px | 59 | 100% | 98% | 81% |
+| 20–25 px | 259 | 100% | 100% | 94% |
+| 25–30 px | 491 | 100% | 100% | 98% |
+| 30–40 px | 1,263 | 100% | 100% | 100% |
+| 40 px and more | 1,337 | 100% | 100% | 100% |
+
+Three decisions follow from it:
+
+- **The threshold is 0.72**, the lowest at which none of the 81,792
+  comparisons between different people passed. The 0.62 it replaces let 0.4%
+  through — on a busy camera, tens of strangers an hour.
+- **The gate is 30 px between the eyes**, not the 90 px this used to require.
+  90 px is the passport-photo standard; the recogniser needs far less. 30
+  rather than 25 is margin for what this footage lacks.
+- **A face still decides from a single look, once a second per person**: from
+  30 px up the true match was never missed.
+
+What the numbers do not cover: everyone was filmed indoors, on one day,
+walking towards the camera in good light. Motion blur, night, compression, a
+cap, a mask or a niqab all lower them. And zero in 81,792 is not zero: those
+comparisons come from 600 pairs of different people, each seen many times, so
+they say little about how often two of thousands of strangers look alike to the
+recogniser. A large watchlist needs its threshold measured on a large set of
+people who are not on it.
+
+**End to end, in the real app.** One ChokePoint recording made into a video,
+the app run on it headless, one person enrolled from a head-and-shoulders photo
+cut from the other recording: one candidate in 79 seconds — the right man, at
+0.854, the first time his eyes measured past the gate (30.7 px) — and none for
+the 24 other people who walked through.
+
+That run also found that the face path had never worked live: the check
+re-measured the eye distance on its crop without the pose keypoints, read 0 px,
+and refused face matching for everyone the gate had just let in. Enrolment had
+the opposite problem: it looked for the face in the top of a photo, where the
+live path looks on a body, and cut a head-and-shoulders photo through the face.
+Both are fixed and tested (`tests/unit/test_face.py`).
 
 ### False accepts
 
@@ -401,7 +471,7 @@ GET  /api/watchlist             entries — never the embeddings
 | variable | default | meaning |
 |---|---|---|
 | `CROWD_MASTER_IDENTITY` | `1` | watchlist matching on/off |
-| `CROWD_MASTER_ID_FACE` | `1` | requires insightface |
+| `CROWD_MASTER_ID_FACE` | `1` | needs the two face model files (section 2) |
 | `CROWD_MASTER_ID_REID` | `auto` | `1` forces it on a CPU-only install |
 | `CROWD_MASTER_ID_CLOTHING` | `1` | the workhorse at CCTV resolution |
 | `CROWD_MASTER_ID_GAIT` | `0` | experimental, corroboration only |
@@ -508,7 +578,7 @@ Reproduce all of it on your own camera:
 venv\Scripts\python.exe tools\measure_zoom.py clip.mp4
 ```
 
-If the native row is still far below 90 px, face recognition on that camera is
+If the native row is still far below 30 px, face recognition on that camera is
 not a tuning problem — it needs the subject closer or a longer lens. On a
 640×360 camera there is nothing to go back for, and auto-zoom correctly changes
 nothing.

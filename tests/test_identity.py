@@ -61,7 +61,7 @@ def test_capability_gate() -> None:
     check("best is face when everything is available", near.best == "face")
 
     # A borderline face must not sneak through.
-    edge = idm.Capability(iod=89.9, height=420.0, track_frames=40)
+    edge = idm.Capability(iod=idm.Capability.FACE_MIN_IOD - 0.1, height=420.0, track_frames=40)
     check("face refused one pixel below the threshold", edge.face is False)
 
     # No pixels at all.
@@ -168,9 +168,20 @@ def test_mugshot_is_refused_for_clothing() -> None:
         eng = idm.IdentityEngine(d, device="cpu", enable_face=False,
                                  enable_reid=False, enable_clothing=True,
                                  enable_gait=False)
+
+        class _AnyBody(idm.Backend):          # would embed anything it is given
+            name = "reid"
+            available = True
+
+            def embed(self, frame, box):
+                return np.ones(8, np.float32)
+
+        eng.backends["reid"] = _AnyBody()
         counts = eng.enrol("p2", "Mugshot Only", [head])
         check("no clothing signature from a head-and-shoulders photo",
               counts.get("clothing", 0) == 0, str(counts))
+        check("no ReID embedding from a head-and-shoulders photo",
+              counts.get("reid", 0) == 0, str(counts))
 
 
 # ══════════════════════════════════════════════════════════════

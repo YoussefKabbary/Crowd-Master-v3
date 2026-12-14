@@ -22,7 +22,8 @@ worse (53.8 px). The models resize their input to a fixed size regardless.
 Upscaling is off by default for that reason; the stage is still reported so the
 claim stays falsifiable on your camera rather than taken on trust.
 
-Read the output as: if the native column is still far below 90 px, no amount of
+Read the output as: if the native column is still far below the face gate
+(Capability.FACE_MIN_IOD, 30 px), no amount of
 zooming will make face recognition work on this camera, and the fix is a camera
 placed closer or a longer lens.
 """

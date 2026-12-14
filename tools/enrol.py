@@ -15,12 +15,15 @@ when the reference is a low-resolution crop.
 
 Two rules are enforced here rather than left to the operator:
 
-  * A clothing signature is only taken from a full-body photo. From a
-    head-and-shoulders mugshot the histogram would describe skin, hair and
-    background, and would then match strangers at the clothing threshold.
-  * Face embeddings require insightface to be installed, deliberately. Face
-    identification is the highest-consequence part of this system and it should
-    be switched on by a decision, not by a default.
+  * Clothing and ReID signatures are only taken from a full-body photo. From
+    a head-and-shoulders mugshot the histogram would describe skin, hair and
+    background, the body embedding a face, and both would then be compared
+    with whole people.
+  * Face embeddings need the face models placed next to identity.py
+    (face_detection_yunet_2023mar.onnx and w600k_r50.onnx, see IDENTITY.md),
+    deliberately not bundled. Face identification is the highest-consequence
+    part of this system and it should be switched on by a decision, not by a
+    default. The face must be at least 30 px between the eyes in the photo.
 
 The reference photo is copied to DATA/watchlist_refs/<id>.jpg so the alert
 banner can show the operator the reference beside the live crop. Comparing two
@@ -97,7 +100,7 @@ def cmd_add(args) -> int:
         print(f"\n{Path(path).name}  {w}x{h}"
               f"  {'full-body' if full_body else 'head-and-shoulders'}")
         if not full_body:
-            print("  clothing signature skipped — needs a full-body photo")
+            print("  clothing and ReID skipped — they need a full-body photo")
 
     counts = eng.enrol(args.id, args.label, [img for _, img in images],
                        note=args.note)
@@ -126,9 +129,10 @@ def cmd_add(args) -> int:
         print("\n  NOTE: no face embedding. On a camera where faces are large "
               "enough,\n  face matching is the only method that identifies "
               "rather than resembles.")
-    print("\n  Thresholds are uncalibrated placeholders. Measure the "
-          "false-accept rate\n  on this camera, with people who are NOT on the "
-          "watchlist, before anyone\n  acts on a candidate.")
+    print("\n  The face threshold is calibrated on public footage, the others on this"
+          "\n  project's; none on this camera. Measure the false-accept rate here,"
+          "\n  with people who are NOT on the watchlist, before anyone acts on a"
+          "\n  candidate.")
     return 0
 
 

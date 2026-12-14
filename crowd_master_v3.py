@@ -415,8 +415,8 @@ class Config:
     # ── Identity, watchlist and alerts (v3) ────────────────────
     # Off unless a watchlist exists. The engine is capability-gated: on this
     # project's 640x360 footage faces measure 3.2 px between the eyes against
-    # the ~90 px identification needs, so face matching correctly returns
-    # nothing there and only clothing appearance is available. Point it at a
+    # the 30 px face matching needs (measured, IDENTITY.md), so face matching
+    # correctly returns nothing there and only clothing appearance is available. Point it at a
     # high-resolution camera and the stronger methods switch themselves on.
     IDENTITY_ENABLED   = os.getenv("CROWD_MASTER_IDENTITY", "1") == "1"
     IDENTITY_FACE      = os.getenv("CROWD_MASTER_ID_FACE", "1") == "1"
@@ -4953,13 +4953,20 @@ def run(cfg: Config):
                 # The alternative is an operator who assumes face matching is
                 # running because the feature is "on", and reads silence as
                 # "nobody here is wanted".
-                if frame_w < 1280:
-                    logger.warning(
-                        "Identity: source is %dx%d. At this resolution faces are "
-                        "far too small to identify — expect appearance matching "
-                        "only, and no face results at all. A face-capable camera "
-                        "needs the subject within ~1.2 m at 1080p, or ~5 m at 4K "
-                        "with a narrow lens.", frame_w, frame_h)
+                # How close a face must be to reach the face gate: eyes 63 mm
+                # apart, seen through a typical 60-degree lens (30 for a narrow
+                # one). Lens and distance decide it, not resolution alone — an
+                # 800x600 camera over a doorway measured faces of 116 px.
+                if "face" in identity_engine.backends:
+                    gate = _id.Capability.FACE_MIN_IOD
+                    reach = [0.063 * frame_w / (2 * math.tan(math.radians(h / 2)) * gate)
+                             for h in (60, 30)]
+                    (logger.warning if reach[0] < 2.0 else logger.info)(
+                        "Identity: at %dx%d a face reaches the %.0f px between the "
+                        "eyes face matching needs within about %.1f m of a typical "
+                        "60-degree lens (%.0f m with a 30-degree lens). Further away, "
+                        "expect appearance matching only; the gate measures every "
+                        "person as they come.", frame_w, frame_h, gate, reach[0], reach[1])
                 if not identity_engine.watchlist:
                     logger.info(
                         "Identity: watchlist is empty — nothing to match against. "

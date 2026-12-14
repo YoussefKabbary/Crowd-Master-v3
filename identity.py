@@ -15,7 +15,7 @@ nothing runs on detail it does not have.
     IOD  = inter-ocular distance in pixels, from pose keypoints
     H    = person bounding-box height in pixels
 
-    face   IOD >= FACE_MIN_IOD (90)      identification
+    face   IOD >= FACE_MIN_IOD (30)      identification
     reid   H   >= REID_MIN_H   (96)      "same person as before", not "who"
     gait   H   >= GAIT_MIN_H   (128) and a full unbroken walking cycle
 
@@ -49,8 +49,14 @@ import numpy as np
 class Capability:
     """Which identity methods the available pixels can support."""
 
-    FACE_MIN_IOD = 90.0     # px between the eyes for reliable identification
-    FACE_WARN_IOD = 60.0    # below this, face results are not trustworthy
+    # px between the eyes for face identification. Measured, not assumed
+    # (tools/measure_faces.py on ChokePoint, three cameras, 3,409 faces): from
+    # 30 px every true match cleared the face threshold and ranked first; at
+    # 20-25 px 94% did, at 15-20 px 81%. The 90 px this used to say is the
+    # passport-photo standard, not what a current recogniser needs. 30 rather
+    # than 25 is margin for what that footage lacks: blur, compression, night.
+    FACE_MIN_IOD = 30.0
+    FACE_WARN_IOD = 20.0    # below this, a third or more of true matches are missed
     REID_MIN_H = 96.0       # person height for a usable appearance embedding
     GAIT_MIN_H = 128.0      # person height for a usable silhouette
     GAIT_MIN_FRAMES = 25    # one walking cycle at ~25 fps
@@ -151,48 +157,233 @@ class Backend:
         return float(np.clip(np.dot(a, b) / (na * nb), -1.0, 1.0) * 0.5 + 0.5)
 
 
-class FaceBackend(Backend):
-    """Face embeddings via InsightFace when installed.
+# Where the eyes, nose tip and mouth corners of a 112x112 face belong for
+# ArcFace (InsightFace's arcface_dst). Image left first: the subject's right eye.
+ARCFACE_TEMPLATE = np.array([[38.2946, 51.6963], [73.5318, 51.5014],
+                             [56.0252, 71.7366], [41.5493, 92.3655],
+                             [70.7299, 92.2041]], dtype=np.float32)
 
-    Deliberately not bundled: face identification is the highest-consequence
-    part of this system, and requiring a separate, explicit install keeps it
-    from being switched on without a decision.
+
+def similarity_transform(src: np.ndarray, dst: np.ndarray) -> np.ndarray:
+    """2x3 matrix of the rotation, uniform scale and shift that best takes the
+    src points onto dst (Umeyama, least squares, no reflection) — what
+    InsightFace's own alignment computes."""
+    src = np.asarray(src, np.float64)
+    dst = np.asarray(dst, np.float64)
+    mu_s, mu_d = src.mean(0), dst.mean(0)
+    sc, dc = src - mu_s, dst - mu_d
+    U, S, Vt = np.linalg.svd(dc.T @ sc / len(src))
+    d = np.array([1.0, 1.0 if np.linalg.det(U) * np.linalg.det(Vt) > 0 else -1.0])
+    R = U @ np.diag(d) @ Vt
+    var = (sc ** 2).sum() / len(src)
+    scale = float((S * d).sum() / var) if var > 1e-12 else 1.0
+    t = mu_d - scale * (R @ mu_s)
+    return np.hstack([scale * R, t[:, None]]).astype(np.float32)
+
+
+def align_face(img: np.ndarray, landmarks5: np.ndarray) -> np.ndarray:
+    """The 112x112 face ArcFace expects, from five landmarks in img."""
+    M = similarity_transform(landmarks5, ARCFACE_TEMPLATE)
+    return cv2.warpAffine(img, M, (112, 112), borderMode=cv2.BORDER_CONSTANT)
+
+
+class _TensorRTModel:
+    """A one-input, one-output TensorRT engine, fed numpy, run on CUDA."""
+
+    def __init__(self, path: str):
+        import tensorrt as trt
+        import torch
+        self._torch = torch
+        with open(path, "rb") as f:
+            self.engine = trt.Runtime(trt.Logger(trt.Logger.ERROR)).deserialize_cuda_engine(f.read())
+        if self.engine is None:
+            raise RuntimeError(f"cannot deserialise {path}")
+        self.ctx = self.engine.create_execution_context()
+        names = [self.engine.get_tensor_name(i) for i in range(self.engine.num_io_tensors)]
+        self.inp = next(n for n in names
+                        if self.engine.get_tensor_mode(n) == trt.TensorIOMode.INPUT)
+        self.out = next(n for n in names
+                        if self.engine.get_tensor_mode(n) == trt.TensorIOMode.OUTPUT)
+        # the largest batch the engine was built for (its optimisation profile)
+        self.max_batch = int(self.engine.get_tensor_profile_shape(self.inp, 0)[2][0])
+
+    def __call__(self, x: np.ndarray) -> np.ndarray:
+        if len(x) > self.max_batch:
+            return np.concatenate([self(x[i:i + self.max_batch])
+                                   for i in range(0, len(x), self.max_batch)])
+        torch = self._torch
+        t = torch.from_numpy(np.ascontiguousarray(x, dtype=np.float32)).cuda()
+        if not self.ctx.set_input_shape(self.inp, tuple(t.shape)):
+            raise ValueError(f"input shape {tuple(t.shape)} is outside what the engine was built for")
+        out = torch.empty(tuple(self.ctx.get_tensor_shape(self.out)),
+                          dtype=torch.float32, device="cuda")
+        self.ctx.set_tensor_address(self.inp, t.data_ptr())
+        self.ctx.set_tensor_address(self.out, out.data_ptr())
+        stream = torch.cuda.current_stream()
+        self.ctx.execute_async_v3(stream.cuda_stream)
+        stream.synchronize()
+        return out.cpu().numpy()
+
+
+class FaceBackend(Backend):
+    """Face embeddings: find the face, align it, and embed it with ArcFace.
+
+    Built in, with no extra package: OpenCV's YuNet detector
+    (face_detection_yunet_2023mar.onnx, MIT) finds the face and its five
+    landmarks inside the head region of the body box; the face is aligned to
+    the 112x112 ArcFace template and embedded by w600k_r50, the recogniser of
+    InsightFace's buffalo_l pack — through its TensorRT engine when one has
+    been built (tools/export_face_trt.py), otherwise ONNX Runtime on the CPU.
+    If the insightface package is installed instead, its FaceAnalysis is used.
+
+    The buffalo_l weights are licensed by InsightFace for non-commercial
+    research only. They are not bundled: download them deliberately. Face
+    identification is the highest-consequence part of this system, and an
+    explicit step keeps it from being switched on without a decision.
     """
 
     name = "face"
+    DET_MODEL = "face_detection_yunet_2023mar.onnx"
+    REC_MODEL = "w600k_r50.onnx"
+    MIN_DET_SCORE = 0.6
+    HEAD_FRACTION = 0.4        # the top of the body box searched for a face
 
-    def __init__(self, device: str = "cuda"):
+    def __init__(self, device: str = "cuda", logger=None, root: str = ""):
         self.app = None
+        self.det = None
+        self.rec = None
+        self.how = ""
+        self.available = False
+        root = root or os.path.dirname(os.path.abspath(__file__))
+        det_path = os.path.join(root, os.getenv("CROWD_MASTER_FACE_DET", self.DET_MODEL))
+        rec_path = os.path.join(root, os.getenv("CROWD_MASTER_FACE_REC", self.REC_MODEL))
+        if os.path.exists(det_path) and os.path.exists(rec_path):
+            try:
+                self.det = cv2.FaceDetectorYN.create(det_path, "", (320, 320),
+                                                     self.MIN_DET_SCORE, 0.3, 20)
+                engine = os.path.splitext(rec_path)[0] + ".engine"
+                if (str(device).startswith("cuda") and os.path.exists(engine)
+                        and os.getenv("CROWD_MASTER_TRT", "1") != "0"):
+                    self.rec = _TensorRTModel(engine)
+                    self.how = f"ArcFace on the GPU (TensorRT engine {os.path.basename(engine)})"
+                else:
+                    import onnxruntime as ort
+                    sess = ort.InferenceSession(rec_path, providers=["CPUExecutionProvider"])
+                    in_name = sess.get_inputs()[0].name
+                    self.rec = lambda x: sess.run(None, {in_name: x})[0]
+                    self.how = "ArcFace on the CPU (ONNX Runtime)"
+                self.available = True
+                return
+            except Exception as e:
+                self.det = self.rec = None
+                if logger:
+                    logger.info(f"Identity: built-in face models unusable ({e})")
         try:
             from insightface.app import FaceAnalysis
             providers = (["CUDAExecutionProvider", "CPUExecutionProvider"]
                          if device == "cuda" else ["CPUExecutionProvider"])
             self.app = FaceAnalysis(name="buffalo_l", providers=providers)
             self.app.prepare(ctx_id=0 if device == "cuda" else -1, det_size=(640, 640))
+            self.how = "insightface FaceAnalysis (buffalo_l)"
             self.available = True
         except Exception:
             self.available = False
 
+    def head_region(self, frame: np.ndarray, box: np.ndarray) -> Tuple[int, int, int, int]:
+        """Pixel rectangle searched for the face: the top of the body box,
+        widened a little, since a turned head can stick out of it."""
+        H, W = frame.shape[:2]
+        bw, bh = float(box[2] - box[0]), float(box[3] - box[1])
+        x0 = int(max(0, box[0] - 0.1 * bw))
+        x1 = int(min(W, box[2] + 0.1 * bw))
+        y0 = int(max(0, box[1] - 0.05 * bh))
+        y1 = int(min(H, box[1] + self.HEAD_FRACTION * bh))
+        return x0, y0, x1, y1
+
+    def detect(self, frame: np.ndarray, box: np.ndarray) -> Optional[Tuple[np.ndarray, float]]:
+        """Five landmarks (frame coordinates) and the detector's score for the
+        face in this person's head region, or None."""
+        if self.det is None:
+            return None
+        x0, y0, x1, y1 = self.head_region(frame, box)
+        if x1 - x0 < 12 or y1 - y0 < 12:
+            return None
+        crop = frame[y0:y1, x0:x1]
+        self.det.setInputSize((crop.shape[1], crop.shape[0]))
+        _, faces = self.det.detect(crop)
+        if faces is None or len(faces) == 0:
+            return None
+        # Of several faces (a neighbour's can be in the region too), the one
+        # most centred on this person's box, then the most confident.
+        cx = (box[0] + box[2]) / 2 - x0
+        f = min(faces, key=lambda r: (abs(r[0] + r[2] / 2 - cx) / max(1.0, x1 - x0), -r[14]))
+        pts = f[4:14].reshape(5, 2) + np.array([x0, y0], np.float32)
+        return pts.astype(np.float32), float(f[14])
+
+    def embed_aligned(self, faces112: List[np.ndarray]) -> np.ndarray:
+        """L2-normalised ArcFace embeddings for aligned 112x112 BGR faces."""
+        blob = cv2.dnn.blobFromImages(faces112, 1.0 / 127.5, (112, 112),
+                                      (127.5, 127.5, 127.5), swapRB=True)
+        out = np.asarray(self.rec(blob), dtype=np.float32).reshape(len(faces112), -1)
+        return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+
     def embed(self, frame: np.ndarray, box: np.ndarray) -> Optional[np.ndarray]:
         if not self.available:
             return None
-        x1, y1, x2, y2 = (int(max(0, box[0])), int(max(0, box[1])),
-                          int(box[2]), int(box[3]))
-        # Search the upper third of the body box; that is where the head is.
-        crop = frame[y1:y1 + max(1, (y2 - y1) // 3), x1:x2]
-        if crop.size == 0:
+        if self.app is not None:
+            x0, y0, x1, y1 = self.head_region(frame, box)
+            crop = frame[y0:y1, x0:x1]
+            if crop.size == 0:
+                return None
+            faces = self.app.get(crop)
+            if not faces:
+                return None
+            best = max(faces, key=lambda f: getattr(f, "det_score", 0.0))
+            emb = getattr(best, "normed_embedding", None)
+            return None if emb is None else np.asarray(emb, dtype=np.float32)
+        found = self.detect(frame, box)
+        if found is None:
             return None
-        faces = self.app.get(crop)
-        if not faces:
+        # The face itself must have the detail the gate asked for: the pose
+        # keypoints that opened the gate can belong to a neighbour, or blur.
+        pts = found[0]
+        if float(np.linalg.norm(pts[1] - pts[0])) < Capability.FACE_MIN_IOD:
             return None
-        best = max(faces, key=lambda f: getattr(f, "det_score", 0.0))
-        emb = getattr(best, "normed_embedding", None)
-        return None if emb is None else np.asarray(emb, dtype=np.float32)
+        return self.embed_aligned([align_face(frame, pts)])[0]
+
+    PHOTO_MAX_SIDE = 1920      # reference photos are searched at most this large
+
+    def embed_photo(self, img: np.ndarray) -> Optional[np.ndarray]:
+        """The embedding of a reference photo's subject — its largest face —
+        searched for anywhere in the picture, for enrolment and photo search.
+        A head-and-shoulders photo has its face in the middle, where the
+        top-of-the-body search the live path uses would cut through it."""
+        if not self.available:
+            return None
+        if self.app is not None:
+            faces = self.app.get(img)
+            if not faces:
+                return None
+            best = max(faces, key=lambda f: float((f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1])))
+            emb = getattr(best, "normed_embedding", None)
+            return None if emb is None else np.asarray(emb, dtype=np.float32)
+        h, w = img.shape[:2]
+        k = min(1.0, self.PHOTO_MAX_SIDE / max(h, w))
+        small = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA) if k < 1 else img
+        self.det.setInputSize((small.shape[1], small.shape[0]))
+        _, faces = self.det.detect(small)
+        if faces is None or len(faces) == 0:
+            return None
+        f = max(faces, key=lambda r: float(r[2] * r[3]))
+        pts = (f[4:14].reshape(5, 2) / k).astype(np.float32)
+        if float(np.linalg.norm(pts[1] - pts[0])) < Capability.FACE_MIN_IOD:
+            return None                    # the reference itself is too small
+        return self.embed_aligned([align_face(img, pts)])[0]
 
     @staticmethod
     def install_hint() -> str:
-        return ("pip install insightface onnxruntime-gpu   "
-                "(face identification is off until this is installed)")
+        return ("put face_detection_yunet_2023mar.onnx and w600k_r50.onnx next to "
+                "identity.py (see IDENTITY.md); face identification is off until then")
 
 
 class ReIDBackend(Backend):
@@ -621,15 +812,20 @@ def _mean_unit(vecs) -> Optional[np.ndarray]:
 class IdentityEngine:
     """Watchlist matching, gated on measured capability, human-confirmed.
 
-    Thresholds are starting points, not calibrated values. They should be set
-    from a measured false-accept rate on the specific camera before anyone acts
-    on the output; until that is done, treat every candidate as a suggestion.
+    The face threshold is calibrated on public footage; the others are set
+    from this project's own measurements. None of them is calibrated on the
+    camera it will run on: measure the false-accept rate there before anyone
+    acts on the output, and until then treat every candidate as a suggestion.
     """
 
     # Cosine similarity a match must clear, per method. Deliberately not equal:
     # a clothing histogram will hit 0.80 on two strangers in similar shirts, so
     # it is held far higher than ReID, which is held higher than face.
-    THRESHOLDS = {"face": 0.62, "reid": 0.80, "clothing": 0.93, "gait": 0.90}
+    # Face is calibrated (tools/measure_faces.py, ChokePoint): at 0.72 none of
+    # 81,792 comparisons between different people passed, and every true match
+    # from 30 px between the eyes did. The 0.62 it replaced let 0.4% through —
+    # tens of strangers an hour on a busy camera.
+    THRESHOLDS = {"face": 0.72, "reid": 0.80, "clothing": 0.93, "gait": 0.90}
 
     # How much a method's score is worth as evidence, shown to the operator
     # beside the raw number. A clothing hit at 0.95 is not 95% certainty that
@@ -692,9 +888,11 @@ class IdentityEngine:
             if b.available:
                 self.backends["reid"] = b
         if enable_face:
-            b = FaceBackend(device=device)
+            b = FaceBackend(device=device, logger=self.log)
             if b.available:
                 self.backends["face"] = b
+                if self.log:
+                    self.log.info("Identity: face matching with %s", b.how)
             elif self.log:
                 self.log.info("Identity: face matching unavailable — %s",
                               FaceBackend.install_hint())
@@ -724,17 +922,18 @@ class IdentityEngine:
         counts: Dict[str, int] = {}
         for img in images:
             box = np.array([0, 0, img.shape[1], img.shape[0]], dtype=np.float32)
-            # A clothing reference is only meaningful from a full-body photo. A
-            # head-and-shoulders mugshot would still produce a histogram — of
-            # skin, hair and background — and that histogram would go on to
-            # match strangers at the clothing threshold. Refuse it instead.
+            # A clothing or ReID reference is only meaningful from a full-body
+            # photo. A head-and-shoulders mugshot would still produce one — a
+            # histogram of skin, hair and background, a body embedding of a
+            # face — to be compared with whole people. Refuse it instead.
             full_body = img.shape[0] >= 1.5 * img.shape[1]
             for name, backend in self.backends.items():
                 if name == "gait":
                     continue                       # gait needs video, not stills
-                if name == "clothing" and not full_body:
+                if name in ("clothing", "reid") and not full_body:
                     continue
-                vec = backend.embed(img, box)
+                vec = (backend.embed_photo(img) if name == "face"
+                       else backend.embed(img, box))
                 if vec is not None:
                     entry.add_embedding(name, vec)
                     counts[name] = counts.get(name, 0) + 1
@@ -1106,10 +1305,9 @@ class IdentitySupervisor:
         longest without one. Nobody is starved, and the cost stays flat whether
         the scene holds three people or forty.
       * Measures capability at the camera's native resolution rather than on the
-        downscaled detection frame, and enlarges the crop before looking at it.
-        A face detector refuses a 40 px face outright; the enlargement is what
-        gets it past that floor, and on a high-resolution source the crop also
-        carries real detail the detection frame threw away.
+        downscaled detection frame, and looks at the person there: on a
+        high-resolution source the crop carries real detail the detection
+        frame threw away (enlarging it further measured as no gain — AutoZoom).
       * Feeds the journey tracker, so a candidate arrives attached to a route
         through the building rather than to a bare track id that lasts a second
         and a half.
@@ -1210,7 +1408,7 @@ class IdentitySupervisor:
             if (cap.face and "face" in self.engine.backends
                     and now - self._last_face.get(tid, -1e9) >= self.FACE_EVERY_SEC):
                 self._last_face[tid] = now
-                self._check_one(frame, boxes[i], tid, frame_id)
+                self._check_one(frame, boxes[i], tid, frame_id, iod=cap.iod)
             if tid in self._bursts:
                 self._advance(tid, frame, boxes[i], frame_id)
             elif cap.clothing or cap.reid:
@@ -1257,9 +1455,9 @@ class IdentitySupervisor:
 
     # ── one person ───────────────────────────────────────────
     def _check_one(self, frame: np.ndarray, box: np.ndarray, tid: int,
-                   frame_id: int) -> None:
+                   frame_id: int, iod: float = 0.0) -> None:
         self.checks += 1
-        sub, sub_box = frame, box
+        sub, sub_box, scale = frame, box, 1.0
         # With upscaling off (the measured default) the zoom crop is only a
         # padded native crop of the frame this already is — and cropping would
         # discard the scene the clothing white balance is estimated from.
@@ -1270,11 +1468,13 @@ class IdentitySupervisor:
                 if scale > 1.01:
                     self.zoomed += 1
 
-        # Capability is re-measured on the crop, because that is the image the
-        # backends will actually see. Measuring it on the detection frame and
-        # then checking a higher-resolution crop would understate what is
-        # possible by the downscale factor — measured at 2x on a 720p source.
-        cap = self._capability(sub_box, tid, None, (1.0, 1.0))
+        # Capability is re-measured for the crop, because that is the image the
+        # backends will actually see. The eye distance comes from the pose pass
+        # (already in this frame's pixels) times the crop's enlargement. It
+        # used to be re-measured here without the pose keypoints, which read
+        # 0 px and switched face matching off for everyone it had just let in.
+        cap = Capability(iod * scale, float(sub_box[3] - sub_box[1]),
+                         self._seen_frames[tid])
         cand = self.engine.check(sub, sub_box, tid, cap, frame_id=frame_id)
         if cand is not None:
             self._handle(cand, frame, box, tid, frame_id)

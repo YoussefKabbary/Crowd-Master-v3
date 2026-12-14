@@ -54,8 +54,11 @@ and how each finding was reproduced.
 **v3, in progress (this repository)** — watchlist identity matching (face /
 appearance re-identification / clothing / gait), gated on whether a camera's
 pixels actually support the method; journeys; behaviour flags; and the v2.2
-speed work. Identity matching is written but not yet verified against a measured
-false-accept rate, and it is not to be relied on until it is.
+speed work. Face matching is measured on public footage (ChokePoint: at its
+threshold no comparison between two different people passed in 81,792, and
+every face from 30 px between the eyes was matched); appearance matching is
+measured on this project's own footage. Neither is calibrated on your camera
+yet, and neither is to be acted on until it is.
 
 ## Honest limits
 
