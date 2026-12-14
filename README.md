@@ -147,6 +147,8 @@ Everything is overridable by environment variable — no code edits needed.
 | `CROWD_MASTER_HEADLESS` | `0` | no window, no key waits |
 | `CROWD_MASTER_MAX_FRAMES` | `0` | stop after N frames (0 = unlimited) |
 | `CROWD_MASTER_LOOP` | `1` (`0` headless) | loop the video at end |
+| `CROWD_MASTER_RECORD` | — | also save what the operator sees (boxes, HUD, alert banner) to this video file |
+| `CROWD_MASTER_ZONES` | one prayer hall's | JSON `{"name": [x1, y1, x2, y2]}` in frame fractions; `{}` for none (see "Zones") |
 | `CROWD_MASTER_API_HOST` | `127.0.0.1` | see "API" below |
 | `CROWD_MASTER_API_PORT` | `5055` | |
 | `CROWD_MASTER_API_KEY` | — | required to bind off-loopback |
@@ -217,6 +219,10 @@ any single timing here as indicative, not exact.
 ### Zones
 
 `Config.ZONES` maps a name to a rectangle in frame fractions `(x1, y1, x2, y2)`.
+The built-in set is one prayer hall's; for any other camera set your own, e.g.
+`CROWD_MASTER_ZONES='{"Left pavement": [0, 0.35, 0.5, 1]}'`. Journeys report
+where a person went by these names, so wrong zones mean wrong routes. A
+malformed value stops the program with a message rather than falling back.
 Occupancy per zone is written to `crowd_log.csv` as a `zone_*` column, summarised
 in the session report (peak, average, busiest moment), and exposed on
 `/api/status`. That is what turns "how many people are in frame" into "how full
@@ -259,12 +265,14 @@ venv/Scripts/python.exe crowd_master_v3.py
 ```
 
 Runs with no window, stops on its own, and writes the CSV, TXT and PDF reports.
+Add `CROWD_MASTER_RECORD=view.mp4` to keep a video of exactly what the operator
+would have seen, frame for frame — the demo recordings are made this way.
 
 ## Tests
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 48 unit tests, no GPU, < 1 s
+pytest                                   # 61 unit tests, no GPU, a few seconds
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
@@ -281,14 +289,11 @@ It runs two groups:
 **Sequential crossings — asserted.** People cross one at a time, so identity is
 unambiguous and the count must match exactly.
 
-**Simultaneous crossings — reported only.** Several people crossing together at
-the same speed is close to the worst case for a motion-only tracker: it swaps
-their IDs, and gate counting is identity-based, so the total is not dependable.
-Observed runs credit one ID with two crossings while missing another walker
-outright. The number is printed rather than asserted, because it moves with
-changes that have nothing to do with the gate — switching cuDNN autotuning off
-was enough to flip it. A number far from the expectation is a hint to look at
-tracker choice or re-identification, not evidence of a broken gate.
+**Simultaneous crossings — asserted.** This case was once only reported, on
+the belief that three people crossing together defeat the tracker. The real
+cause was a bug: warm-up bound the tracker to `persist=False`, so every live
+frame started a fresh tracker. With that fixed the count is exact, and it is
+asserted so the bug cannot return unnoticed.
 
 ### What gate counting can and cannot do
 

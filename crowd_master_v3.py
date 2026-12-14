@@ -208,6 +208,38 @@ def safe_wait_key(delay: int = 1) -> int:
 # ══════════════════════════════════════════════════════════════
 #  CONFIG  — single source of truth for all settings
 # ══════════════════════════════════════════════════════════════
+def _zones_from_env(raw: str, default: dict) -> dict:
+    """Zones from CROWD_MASTER_ZONES, or the defaults when it is unset.
+
+    JSON: {"Left pavement": [0, 0.3, 0.5, 1], ...}, each zone a rectangle in
+    fractions of the frame (x1, y1, x2, y2); "{}" means no zones. A malformed
+    value stops the program with a message: falling back to another site's
+    zones would put wrong place names into every journey.
+    """
+    if not raw.strip():
+        return dict(default)
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"CROWD_MASTER_ZONES is not valid JSON: {e}") from None
+    if not isinstance(data, dict):
+        raise ValueError("CROWD_MASTER_ZONES must be a JSON object: "
+                         '{"name": [x1, y1, x2, y2], ...}')
+    zones = {}
+    for name, rect in data.items():
+        try:
+            x1, y1, x2, y2 = (float(v) for v in rect)
+        except (TypeError, ValueError):
+            raise ValueError(f"CROWD_MASTER_ZONES[{name!r}] must be four numbers, "
+                             "x1, y1, x2, y2") from None
+        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+            raise ValueError(f"CROWD_MASTER_ZONES[{name!r}] = {rect}: need "
+                             "0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1 "
+                             "(fractions of the frame)")
+        zones[str(name)] = (x1, y1, x2, y2)
+    return zones
+
+
 class Config:
     # ── Paths - Cross-Platform with Environment Variables ──────
     # Set VIDEO_PATH environment variable or put test_video.mp4 in same folder
@@ -375,6 +407,10 @@ class Config:
         "Corridor B":        (0.0,  0.1,  0.1,  0.7),
         "Imam Minbar":       (0.9,  0.1,  1.0,  0.7),
     }
+    # Those are one prayer hall's. Anywhere else, name the site's own:
+    # CROWD_MASTER_ZONES='{"Left pavement": [0, 0.3, 0.5, 1]}' (fractions of the
+    # frame, x1 y1 x2 y2; "{}" for none). Journeys report zones by these names.
+    ZONES = _zones_from_env(os.getenv("CROWD_MASTER_ZONES", ""), ZONES)
 
     # ── Identity, watchlist and alerts (v3) ────────────────────
     # Off unless a watchlist exists. The engine is capability-gated: on this
@@ -471,6 +507,10 @@ class Config:
     # Files loop by default so a demo clip keeps playing; a batch run wants the
     # process to end when the footage does.
     LOOP_VIDEO = os.getenv("CROWD_MASTER_LOOP", "0" if HEADLESS else "1") == "1"
+    # CROWD_MASTER_RECORD=out.mp4 -> also save what the operator sees (boxes,
+    # HUD, alert banner) as a video, one frame for each source frame shown.
+    # For demos and for reviewing a session afterwards; works headless too.
+    RECORD_PATH = os.getenv("CROWD_MASTER_RECORD", "")
     
     # ── Device - Auto-detect with environment override ────────
     _device_env = os.getenv("CROWD_MASTER_DEVICE", "").lower()
@@ -5005,6 +5045,7 @@ def run(cfg: Config):
     behaviour_seen = 0     # behaviour events already given a clip
     fps_hist      = deque(maxlen=30)
     last_draw_t   = time.perf_counter()
+    rec_writer, rec_size, rec_frames = None, None, 0   # CROWD_MASTER_RECORD
 
     display_enabled = (not getattr(cfg, "HEADLESS", False)) and highgui_available()
     max_frames      = int(getattr(cfg, "MAX_FRAMES", 0))
@@ -5150,6 +5191,23 @@ def run(cfg: Config):
                 needs_redraw = True          # keep the pulse animating
             except Exception as e:
                 logger.warning(f"Alert banner failed: {e}")
+
+        # The composed view, banner included, once per source frame — so the
+        # recording plays at the source's speed. Written before the controls
+        # overlay, which is window furniture rather than part of the picture.
+        if cfg.RECORD_PATH and got_new:
+            if rec_writer is None:
+                rec_size = (display.shape[1], display.shape[0])
+                rec_writer = cv2.VideoWriter(
+                    cfg.RECORD_PATH, cv2.VideoWriter_fourcc(*"mp4v"),
+                    float(fps) if fps and fps > 0 else 25.0, rec_size)
+                if not rec_writer.isOpened():
+                    logger.warning(f"Cannot record to {cfg.RECORD_PATH}")
+                    cfg.RECORD_PATH, rec_writer = "", None
+            if rec_writer is not None:
+                rec_writer.write(display if (display.shape[1], display.shape[0]) == rec_size
+                                 else cv2.resize(display, rec_size))
+                rec_frames += 1
 
         now_t = time.perf_counter()
         fps_hist.append(1.0 / (now_t - last_draw_t + 1e-9))
@@ -5409,6 +5467,10 @@ def run(cfg: Config):
     learner.stop()
     if recorder is not None:
         recorder.stop()
+    if rec_writer is not None:
+        rec_writer.release()
+        logger.info(f"Recorded {rec_frames} frames of the operator's view to "
+                    f"{cfg.RECORD_PATH} ({player.frames_served} served)")
     drift_det.close()
     csv_log.close()
     # ★ FIX: the model and buffer used to be written out unconditionally on every
