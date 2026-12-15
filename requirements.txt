@@ -11,6 +11,9 @@
 # For a CPU-only machine, drop the --index-url and set CROWD_MASTER_DEVICE=cpu.
 
 ultralytics==8.4.239
+lap==0.5.14                  # ByteTrack's assignment step. Ultralytics used to pip-install
+                             # it at run time; the app no longer lets it (identity.py,
+                             # no_runtime_installs), so it is declared here.
 opencv-python==5.1.0.95      # NOT opencv-python-headless — the UI needs HighGUI
 numpy==2.5.5
 pillow==13.0.0
