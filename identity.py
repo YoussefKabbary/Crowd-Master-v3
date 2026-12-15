@@ -32,6 +32,7 @@ import csv
 import json
 import math
 import os
+import sys
 import threading
 import time
 from collections import defaultdict, deque
@@ -42,6 +43,29 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+
+
+def no_runtime_installs() -> None:
+    """Stop Ultralytics installing packages while this system runs.
+
+    Ultralytics 8.4.239 answers a missing optional package by pip-installing
+    it into the running environment: asked for the ReID model through ONNX on
+    a CUDA machine, it downloaded onnxruntime-gpu (150 MB). Measured here, the
+    install then failed halfway — the running process held onnxruntime's DLLs —
+    and left onnxruntime half CPU build, half GPU build. A security system must
+    not change its own software while it runs. YOLO_AUTOINSTALL=true turns the
+    behaviour back on for anyone who wants it.
+    """
+    if os.getenv("YOLO_AUTOINSTALL", "").strip().lower() == "true":
+        return
+    os.environ["YOLO_AUTOINSTALL"] = "false"
+    for name in ("ultralytics.utils", "ultralytics.utils.checks"):
+        mod = sys.modules.get(name)          # already imported: env is read once
+        if mod is not None and hasattr(mod, "AUTOINSTALL"):
+            mod.AUTOINSTALL = False
+
+
+no_runtime_installs()
 
 
 # ══════════════════════════════════════════════════════════════
@@ -417,7 +441,7 @@ class ReIDBackend(Backend):
         0.874)" — those were two self-match scores on a synthetic clip, which
         says nothing about telling people apart. Measured properly on real
         footage (tools/measure_real_pairs.py), ReID separates people better
-        than clothing does: d' 2.20 against 1.76 per frame, 3.29 against 2.62
+        than clothing does: d' 2.34 against 1.76 per frame, 3.66 against 2.62
         over a burst, and fused with clothing it is the best method this
         system has. It is skipped only because the CPU build cannot afford it.
         Install the GPU build to get it:  pip install onnxruntime-gpu
@@ -463,7 +487,9 @@ class ReIDBackend(Backend):
             return
         try:
             from ultralytics.trackers.utils.reid import ReID
-            self.model = ReID(model, device=device)
+            # Asked for "cuda" with no GPU provider, Ultralytics tries to
+            # install one (see no_runtime_installs). Ask for what will run.
+            self.model = ReID(model, device=device if has_gpu else "cpu")
             self.available = True
         except Exception as e:
             self.available = False
@@ -533,6 +559,53 @@ class GaitBackend(Backend):
         self._seq.pop(track_id, None)
 
 
+class _SceneStats:
+    """Grey-world sums of one frame, so that each person's white balance —
+    the scene minus that person — is a lookup, not a pass over the frame.
+
+    ClothingBackend.scene_gains, per person, read the whole frame twice for
+    every signature. Measured in the running app on a 1080p street with 19
+    people in view: 62 ms per signature, six signatures a frame, 373 ms — the
+    identity pass alone held detection to 1.9 frames a second, too few for any
+    behaviour rule to see a runner. Summed-area tables give each person the
+    same pixels and the same arithmetic from one pass per frame.
+    """
+
+    S = 4                                    # as scene_gains: quarter resolution
+
+    def __init__(self, frame: np.ndarray):
+        small = frame[::self.S, ::self.S].astype(np.float32)
+        lum = small.mean(axis=2)
+        ok = (lum > 25) & (lum < 235)        # clipped pixels carry no colour
+        self.shape = frame.shape[:2]
+        h, w = ok.shape
+        self.sums = np.zeros((h + 1, w + 1, small.shape[2]), np.float64)
+        self.sums[1:, 1:] = (small * ok[..., None]).cumsum(0, dtype=np.float64).cumsum(1)
+        self.count = np.zeros((h + 1, w + 1), np.float64)
+        self.count[1:, 1:] = ok.cumsum(0, dtype=np.float64).cumsum(1)
+
+    def gains(self, box: np.ndarray) -> Optional[np.ndarray]:
+        """ClothingBackend.scene_gains(frame, box), from the sums."""
+        H, W = self.shape
+        if W * H < 3.0 * max(float(box[2] - box[0]) * float(box[3] - box[1]), 1.0):
+            return None                      # not enough scene to judge by
+        s, h, w = self.S, self.count.shape[0] - 1, self.count.shape[1] - 1
+        r0 = min(h, int(max(0, box[1]) // s))
+        r1 = min(h, max(r0, int(box[3] // s) + 1))
+        c0 = min(w, int(max(0, box[0]) // s))
+        c1 = min(w, max(c0, int(box[2] // s) + 1))
+
+        def inside(a):
+            return a[r1, c1] - a[r0, c1] - a[r1, c0] + a[r0, c0]
+
+        n = self.count[-1, -1] - inside(self.count)
+        if n < 200:
+            return None
+        means = ((self.sums[-1, -1] - inside(self.sums)) / n).astype(np.float32)
+        gains = means.mean() / np.maximum(means, 1e-3)
+        return np.clip(gains, 0.6, 1.6).astype(np.float32)
+
+
 class ClothingBackend(Backend):
     """Colour signature of what a person is wearing.
 
@@ -563,6 +636,15 @@ class ClothingBackend(Backend):
         # 2.58 / 2.50 at 100 / 60 / 40% — narrowing cuts the neighbour's
         # pixels and the person's own in about equal measure. Left at 1.0.
         self.center_frac = float(center_frac)
+        self._scene: Optional[Tuple[np.ndarray, _SceneStats]] = None
+
+    def gains(self, frame: np.ndarray, box: np.ndarray) -> Optional[np.ndarray]:
+        """scene_gains, from one pass over a frame however many people it
+        holds. The frame is kept, not its address: an address can be reused
+        by the next frame, an object that is still referenced cannot."""
+        if self._scene is None or self._scene[0] is not frame:
+            self._scene = (frame, _SceneStats(frame))
+        return self._scene[1].gains(box)
 
     def embed(self, frame: np.ndarray, box: np.ndarray) -> Optional[np.ndarray]:
         bx1, bx2 = float(box[0]), float(box[2])
@@ -633,7 +715,7 @@ class ClothingBackend(Backend):
         a plain signature under the balanced name would silently break the
         like-for-like rule above.
         """
-        g = self.scene_gains(frame, box)
+        g = self.gains(frame, box)
         if g is None:
             return None
         # Correct only the pixels the histogram will read. This used to convert
@@ -681,6 +763,80 @@ class ClothingBackend(Backend):
 # ══════════════════════════════════════════════════════════════
 #  WATCHLIST
 # ══════════════════════════════════════════════════════════════
+# ── embedding fingerprints ───────────────────────────────────
+# A stored embedding can only be compared with one made the same way: by the
+# same network AND the same code preparing its input. A library update can
+# change the second without a word, and Ultralytics 8.4.99 -> 8.4.239 did: the
+# old version handed the ReID network its crops in BGR order, the new one in
+# RGB, as the network was trained. A watchlist entry enrolled before the update
+# then scored the same woman, in the same clip, under the alert threshold. The
+# alert stopped, and nothing said why.
+#
+# So every method embeds one fixed synthetic scene, and the result — a
+# fingerprint of the model and its input path together — is stored with what
+# that method made. Measured on this project's models: swapping the colour
+# channels moves the fingerprint to cosine 0.72 (ReID), 0.86 (face) and 0.06
+# (clothing); the TensorRT engines against their ONNX originals stay at 0.99995
+# or above. PROBE_MIN_COSINE sits between the two.
+PROBE_MIN_COSINE = 0.99
+BUILTIN_PROBES = Path(__file__).with_name("identity_probes.json")
+
+
+def probe_scene() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The fixed scene, person box and aligned face every method is
+    fingerprinted on. Built from formulas rather than read from a file, so
+    every install produces the same pixels; saturated, because clothing
+    ignores grey; and different in every colour channel, so a swap shows."""
+    y, x = np.mgrid[0:360, 0:640].astype(np.float32)
+    img = np.dstack([128 + 100 * np.sin(x / 19.0 + y / 41.0),
+                     128 + 100 * np.sin(y / 13.0),
+                     40 + 0.3 * x + 0.2 * y])
+    img = np.clip(img, 0, 255).astype(np.uint8)
+    img[52:180, 256:384] = (40, 40, 200)            # a red top
+    img[52:180:8, 256:384] = (40, 200, 200)         # with yellow stripes
+    img[180:308, 256:384] = (200, 60, 30)           # blue trousers
+    fy, fx = np.mgrid[0:112, 0:112].astype(np.float32)
+    face = np.dstack([60 + 1.5 * fx, 200 - 1.2 * fy,
+                      128 + 90 * np.sin(fx / 9.0) * np.cos(fy / 11.0)])
+    return (img, np.array([256, 52, 384, 308], np.float32),
+            np.clip(face, 0, 255).astype(np.uint8))
+
+
+def embedding_probes(backends: Dict[str, "Backend"]) -> Dict[str, np.ndarray]:
+    """Each available method's embedding of probe_scene(), keyed the way the
+    watchlist keys its embeddings."""
+    img, box, face = probe_scene()
+    out: Dict[str, Any] = {}
+    if backends.get("reid") is not None:
+        out["reid"] = backends["reid"].embed(img, box)
+    cloth = backends.get("clothing")
+    if cloth is not None:
+        out["clothing"] = cloth.embed(img, box)
+        out["clothing_wb"] = cloth.embed_balanced(img, box)
+    fb = backends.get("face")
+    if fb is not None and getattr(fb, "rec", None) is not None:
+        out["face"] = fb.embed_aligned([face])[0]   # the built-in recogniser only
+    return {k: np.asarray(v, np.float32).ravel() for k, v in out.items() if v is not None}
+
+
+def probe_matches(stored: Any, current: np.ndarray) -> bool:
+    """True when a stored fingerprint was made the way `current` was."""
+    a = np.asarray(stored, np.float32).ravel()
+    if a.shape != current.shape:
+        return False
+    na, nb = float(np.linalg.norm(a)), float(np.linalg.norm(current))
+    return na > 1e-9 and nb > 1e-9 and float(a @ current) / (na * nb) >= PROBE_MIN_COSINE
+
+
+def builtin_probes() -> Dict[str, List[float]]:
+    """Fingerprints of the models and code the built-in calibration below was
+    measured with (identity_probes.json, written by tools/write_probes.py)."""
+    try:
+        return json.loads(BUILTIN_PROBES.read_text(encoding="utf-8")).get("probes", {})
+    except Exception:
+        return {}
+
+
 @dataclass
 class WatchlistEntry:
     person_id: str
@@ -688,11 +844,16 @@ class WatchlistEntry:
     note: str = ""
     added: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     embeddings: Dict[str, List[List[float]]] = field(default_factory=dict)
+    # Fingerprint of the method that made each kind of embedding, so that a
+    # later version of it is noticed instead of trusted (embedding_probes).
+    probes: Dict[str, List[float]] = field(default_factory=dict)
 
     def add_embedding(self, method: str, vec: np.ndarray) -> None:
         self.embeddings.setdefault(method, []).append([float(v) for v in vec])
 
     def vectors(self, method: str) -> List[np.ndarray]:
+        if method in self.__dict__.get("_stale", ()):
+            return []        # made by another version of the method: not comparable
         return [np.asarray(v, dtype=np.float32)
                 for v in self.embeddings.get(method, [])]
 
@@ -846,7 +1007,7 @@ class IdentityEngine:
 
     # ── decisions over a burst of sightings ──────────────────
     # Measured on real footage (tools/measure_real_pairs.py, four distinct
-    # 640x360 promenade clips, 2,634 person crops, 2026-10-17). Ground truth
+    # 640x360 promenade clips, 2,633 person crops, 2026-12-15). Ground truth
     # needed no labelling: two people in the same frame are different people,
     # and the same track half a second later is almost always the same one.
     #
@@ -854,7 +1015,16 @@ class IdentityEngine:
     # 2.20 for ReID — and holding false accepts to 1% then missed the real
     # person in 52-67% of comparisons. Averaging six sightings taken two frames
     # apart (about half a second) and fusing ReID with white-balanced clothing
-    # raised separation to d' 3.61 and cut the misses to 17.5% at the same 1%.
+    # raised separation to d' 3.74 and cut the misses to 27% at the same 1%.
+    #
+    # Re-measured on 2026-12-15, when Ultralytics 8.4.239 began handing the
+    # ReID network RGB crops; 8.4.99 had handed it BGR, and the first
+    # measurement (2026-10-17) was made that way. The stranger spread narrowed
+    # (ReID 0.6692 +- 0.0688, was 0.6736 +- 0.0735), burst separation rose
+    # (ReID d' 3.66, was 3.29; fused 3.74, was 3.61), and the fused threshold
+    # holding 1% rose from 2.262 to 2.490, with misses at it from 17.5% to 27%.
+    # That 1% point rests on about ten stranger pairs, so its move is partly
+    # noise. Clothing is computed by this file and did not change.
     #
     # The thresholds below are the values that held false accepts to 1% per
     # decision in that measurement. They come from one scene and 33 seconds of
@@ -865,18 +1035,18 @@ class IdentityEngine:
     # on footage from it, and the file it writes overrides these.
     TRACKLET_SIGHTINGS = 6
     TRACKLET_THRESHOLDS = {"clothing": 0.949, "clothing_wb": 0.937,
-                           "reid": 0.859, "fused": 2.262}
+                           "reid": 0.863, "fused": 2.490}
     # Mean and spread of stranger-to-stranger similarity, used to put ReID and
     # clothing on one scale before adding them. Fused scores are in units of
     # "standard deviations above a typical stranger", not similarities.
-    FUSION_NORM = {"clothing_wb": (0.7517, 0.0850), "reid": (0.6736, 0.0735),
+    FUSION_NORM = {"clothing_wb": (0.7516, 0.0850), "reid": (0.6692, 0.0688),
                    "clothing": (0.7858, 0.0787),
                    # ChokePoint, 81,792 stranger pairs (tools/measure_faces.py).
                    # The right person at >= 30 px between the eyes averaged
                    # 12.5 sd above this, the weakest 7.0; the highest stranger 6.8.
                    "face": (0.5197, 0.0293)}
-    CALIBRATION_SOURCE = ("built-in: 4 real 640x360 clips, 2,634 crops, "
-                          "false accepts held to 1% per decision, 2026-10-17")
+    CALIBRATION_SOURCE = ("built-in: 4 real 640x360 clips, 2,633 crops, "
+                          "false accepts held to 1% per decision, 2026-12-15")
 
     def __init__(self, data_dir: str, device: str = "cuda",
                  enable_face: bool = True, enable_reid: bool = True,
@@ -918,11 +1088,14 @@ class IdentityEngine:
         # its own; this is how the application gets told to raise an alert.
         self.on_candidate = on_candidate
 
+        self.probes = embedding_probes(self.backends)
         self._load()
         self.tracklet_thresholds = dict(self.TRACKLET_THRESHOLDS)
         self.fusion_norm = dict(self.FUSION_NORM)
         self.calibration_source = self.CALIBRATION_SOURCE
+        self._calibrated: set = set()       # methods a calibration file covers
         self._load_calibration()
+        self._check_probes()
         if self.log:
             self.log.info("Identity: backends %s | watchlist %d | thresholds %s",
                           sorted(self.backends) or "none", len(self.watchlist),
@@ -949,7 +1122,7 @@ class IdentityEngine:
                 vec = (backend.embed_photo(img) if name == "face"
                        else backend.embed(img, box))
                 if vec is not None:
-                    entry.add_embedding(name, vec)
+                    self._add(entry, name, vec)
                     counts[name] = counts.get(name, 0) + 1
         self.watchlist[person_id] = entry
         self._save()
@@ -978,12 +1151,12 @@ class IdentityEngine:
                 for key, vec in (("clothing", backend.embed(frame, box)),
                                  ("clothing_wb", backend.embed_balanced(frame, box))):
                     if vec is not None:
-                        entry.add_embedding(key, vec)
+                        self._add(entry, key, vec)
                         counts[key] = counts.get(key, 0) + 1
                 continue
             vec = backend.embed(frame, box)
             if vec is not None:
-                entry.add_embedding(name, vec)
+                self._add(entry, name, vec)
                 counts[name] = counts.get(name, 0) + 1
         self.watchlist[person_id] = entry
         self._save()
@@ -1005,13 +1178,59 @@ class IdentityEngine:
         counts: Dict[str, int] = {}
         for frame, box in frames_boxes:
             for key, vec in self.sighting(frame, np.asarray(box, np.float32)).items():
-                entry.add_embedding(key, vec)
+                self._add(entry, key, vec)
                 counts[key] = counts.get(key, 0) + 1
         self.watchlist[person_id] = entry
         self._save()
         self._write_audit("enrol", person_id, label, "", 0.0,
                           f"from {len(frames_boxes)} frames -> {counts}")
         return counts
+
+    def _add(self, entry: WatchlistEntry, key: str, vec: np.ndarray) -> None:
+        """Add a reference embedding, made now, to an entry.
+
+        References of the same kind made by another version of the method, or
+        of unknown origin from before fingerprints were kept, are replaced
+        rather than joined: an average of the two kinds matches neither.
+        """
+        cur = self.probes.get(key)
+        if cur is not None and not probe_matches(entry.probes.get(key, ()), cur):
+            entry.embeddings.pop(key, None)
+            entry.probes[key] = [round(float(v), 6) for v in cur]
+            entry.__dict__.get("_stale", set()).discard(key)
+        entry.add_embedding(key, vec)
+
+    def _check_probes(self) -> None:
+        """Set aside references made by another version of a method, and say
+        where the thresholds no longer hold (see embedding_probes)."""
+        unknown = 0
+        for e in self.watchlist.values():
+            e._stale = {k for k, cur in self.probes.items()
+                        if e.embeddings.get(k) and k in e.probes
+                        and not probe_matches(e.probes[k], cur)}
+            if e._stale and self.log:
+                self.log.warning(
+                    "Identity: %s (%s) — its %s reference was made by another version "
+                    "of the model or of the code preparing its input, so it is not "
+                    "used: scores against it would be wrong with nothing to show it. "
+                    "Enrol the person again to restore it.",
+                    e.label, e.person_id, "/".join(sorted(e._stale)))
+            unknown += any(e.embeddings.get(k) and k not in e.probes for k in self.probes)
+        if unknown and self.log:
+            self.log.info("Identity: %d watchlist entr%s enrolled before fingerprints were "
+                          "kept cannot be checked; if the software or its libraries were "
+                          "updated since, enrol them again", unknown,
+                          "y was" if unknown == 1 else "ies were")
+        ref = builtin_probes()
+        self.builtin_mismatch = sorted(
+            k for k, cur in self.probes.items()
+            if k in ref and k not in self._calibrated and not probe_matches(ref[k], cur))
+        if self.builtin_mismatch and self.log:
+            self.log.warning(
+                "Identity: the built-in %s thresholds were measured with another version "
+                "of the model or of the code preparing its input, and do not hold here "
+                "until this camera is measured (tools/measure_real_pairs.py "
+                "--write-calibration)", "/".join(self.builtin_mismatch))
 
     def remove(self, person_id: str) -> bool:
         e = self.watchlist.pop(person_id, None)
@@ -1221,6 +1440,18 @@ class IdentityEngine:
             return
         try:
             d = json.loads(path.read_text(encoding="utf-8"))
+            probes = d.get("probes", {})
+            off = sorted(k for k, v in probes.items()
+                         if k in self.probes and not probe_matches(v, self.probes[k]))
+            if off:
+                if self.log:
+                    self.log.warning(
+                        "Identity: calibration file ignored — its %s numbers were measured "
+                        "with another version of the model or of the code preparing its "
+                        "input. Measure again with tools/measure_real_pairs.py.",
+                        "/".join(off))
+                return
+            self._calibrated = set(probes) or {"clothing", "clothing_wb", "reid"}
             self.tracklet_thresholds.update(
                 {k: float(v) for k, v in d.get("thresholds", {}).items()})
             for k, v in d.get("fusion_norm", {}).items():
@@ -1254,9 +1485,8 @@ class IdentityEngine:
         # no clothing backend at all.
         cloth = self.backends.get("clothing")
         if cloth is not None:
-            if ClothingBackend.scene_gains(frame, box) is not None:
-                return cloth.embed_balanced(frame, box)
-            return cloth.embed(frame, box)
+            vec = cloth.embed_balanced(frame, box)
+            return vec if vec is not None else cloth.embed(frame, box)
         reid = self.backends.get("reid")
         return reid.embed(frame, box) if reid is not None else None
 

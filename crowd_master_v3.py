@@ -53,6 +53,12 @@ from collections import defaultdict, deque
 from typing import Dict, List, Tuple, Optional, Any
 from pathlib import Path
 
+# Ultralytics reads this once, at import: without it, a missing optional
+# package makes it pip-install one into the running system (identity.py,
+# no_runtime_installs, has the measured case). YOLO_AUTOINSTALL=true opts in.
+if os.getenv("YOLO_AUTOINSTALL", "").strip().lower() != "true":
+    os.environ["YOLO_AUTOINSTALL"] = "false"
+
 try:
     import torch
     import torch.nn as nn

@@ -119,7 +119,10 @@ def collect(videos, every, want_reid, pose_every):
         cap.release()
         print(f"  {Path(path).name}: {idx + 1} frames read, "
               f"{sum(1 for s in samples if s['clip'] == ci)} person crops kept")
-    return samples, heights, iods
+    # Fingerprints of the methods that made these embeddings: a calibration is
+    # only valid for embeddings made the same way (identity.embedding_probes).
+    probes = idm.embedding_probes({"clothing": cloth, **({"reid": reid} if reid else {})})
+    return samples, heights, iods, probes
 
 
 def pairs(samples, gap_lo, gap_hi):
@@ -368,14 +371,15 @@ def main() -> int:
         samples, heights, iods = cached[:3]
         # The clips the crops came from, not whatever was typed this time.
         a.videos = cached[3] if len(cached) > 3 else a.videos
+        probes = cached[4] if len(cached) > 4 else {}
         print(f"loaded {len(samples)} crops from {a.cache}")
     else:
         print("collecting person crops ...")
-        samples, heights, iods = collect(a.videos, a.every, a.reid, a.pose_every)
+        samples, heights, iods, probes = collect(a.videos, a.every, a.reid, a.pose_every)
         if a.cache:
             import pickle
             with open(a.cache, "wb") as f:
-                pickle.dump((samples, heights, iods, list(a.videos)), f)
+                pickle.dump((samples, heights, iods, list(a.videos), probes), f)
     genuine, impostor = pairs(samples, lo, hi)
     print(f"\n{len(samples)} crops, {len(genuine)} genuine pairs, "
           f"{len(impostor)} impostor pairs  ({time.time() - t0:.0f}s)")
@@ -476,7 +480,12 @@ def main() -> int:
                                  "clothing": [round(stats["plain"][0], 4),
                                               round(stats["plain"][1], 4)]}
                                 if stats else {}),
+                # The engine refuses this file if the methods have changed since.
+                "probes": {k: [round(float(x), 6) for x in v] for k, v in probes.items()},
             }
+            if not probes:
+                print("\nnote: the cached crops predate embedding fingerprints, so this "
+                      "file cannot be checked against later versions of the methods")
             Path(a.write_calibration).parent.mkdir(parents=True, exist_ok=True)
             Path(a.write_calibration).write_text(json.dumps(doc, indent=2),
                                                  encoding="utf-8")

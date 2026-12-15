@@ -85,6 +85,18 @@ short-gap pairs from 66% to 17.5%. That is now how decisions are made. It does
 not change points 2–4: it makes short-range matching sharper, not long-range
 matching possible.
 
+*Re-measured on 2026-12-15, after a library update changed the ReID input.*
+Ultralytics 8.4.99 handed the ReID model its crops as BGR; 8.4.239 hands them
+over as RGB, the order the model was trained on. On the same four clips
+(2,633 crops) ReID alone now separates people better: d' 2.34 per crop (was
+1.76) and 3.66 per burst (was 3.29). Fused, the burst d' is 3.74 (was 3.61), so
+clothing now adds little to ReID. Misses at 1% false accepts rose from 17.5% to
+27%. That point rests on about ten different-person pairs, so it swings with
+small changes. The thresholds in `identity.py` are the re-measured ones (fused
+z 2.490, was 2.262). The other tables in this section and in 0b were measured
+with 8.4.99 and have not been re-run yet. Section 3, *After a library update*,
+covers how the app now catches this kind of change.
+
 **What would make the watchlist work is a different camera, not different
 code:** a face-capable camera placed for it (subject within about 3.5 m of a
 1080p camera with a typical 60° lens, 7 m at 4K, twice that with a 30° lens),
@@ -96,7 +108,8 @@ or far fewer people per frame. Face matching itself is measured and works from
 ## 0b. The same measurements across ten scenes
 
 Section 0 is one camera. To test whether it holds elsewhere,
-`tools/measure_scenes.py` was run over **606 seconds of footage from ten
+`tools/measure_scenes.py` was run (with Ultralytics 8.4.99, before the ReID
+colour change in section 0, point 5) over **606 seconds of footage from ten
 scenes**, all ordinary public video:
 
 - the four promenade clips
@@ -525,6 +538,36 @@ GET  /api/watchlist             entries — never the embeddings
 | `CROWD_MASTER_ALERT_REPEAT` | `25` | quiet period per person |
 | `CROWD_MASTER_ALERT_WEBHOOK` | — | POST each candidate as JSON |
 | `CROWD_MASTER_OPERATOR` | — | reviewer's name, required to decide |
+
+### After a library update
+
+A new version of a library can change what a model sees without any error.
+That happened here. Ultralytics 8.4.239 started handing the ReID model RGB
+instead of BGR. A person enrolled under the old version then scored z 1.81
+against a threshold of 2.26, so an alert that should have fired never did, and
+nothing in the log said why.
+
+So every reference now records a fingerprint: what its method gives for a
+fixed synthetic image (`identity.probe_scene`). At start the app embeds that
+image again. A cosine under 0.99 means the model, or the way pixels reach it,
+has changed:
+
+- references of that method are set aside (they stay in the file) and the
+  log asks for the person to be enrolled again; enrolling again replaces them;
+- a calibration file measured the other way is ignored, with a warning;
+- if the built-in thresholds were measured another way, the log says so.
+
+The fingerprints shipped with the code are in `identity_probes.json`; rewrite
+them with `tools/write_probes.py` after re-measuring. Measured: swapping the
+colour channels moves the fingerprint to cosine 0.72 for ReID, 0.86 for faces
+and 0.06 for clothing. TensorRT and ONNX builds of the same model stay above
+0.9999, so they count as the same model.
+
+Ultralytics can also install packages while the app runs. For example, it
+fetches onnxruntime-gpu when an ONNX model is asked to run on CUDA. One such
+install failed half-way on this machine and left onnxruntime broken. The app
+turns this off (`YOLO_AUTOINSTALL=false`) unless you set
+`YOLO_AUTOINSTALL=true` yourself.
 
 ---
 
