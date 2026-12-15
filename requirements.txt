@@ -1,27 +1,27 @@
 # Crowd Master — pinned to the versions this build is verified against
-# (RTX 3050 Laptop, CUDA 13.0, Python 3.13, Windows 11)
+# (RTX 3050 Laptop, CUDA 13.2, Python 3.13, Windows 11)
 #
 # PyTorch is NOT installed from PyPI for CUDA builds. Install it first:
 #
-#   pip install torch==2.11.0 torchvision==0.26.0 \
-#       --index-url https://download.pytorch.org/whl/cu130
+#   pip install torch==2.15.0 torchvision==0.29.2 \
+#       --index-url https://download.pytorch.org/whl/cu132
 #
 # then:  pip install -r requirements.txt
 #
 # For a CPU-only machine, drop the --index-url and set CROWD_MASTER_DEVICE=cpu.
 
-ultralytics==8.4.99
-opencv-python==5.0.0.93      # NOT opencv-python-headless — the UI needs HighGUI
-numpy==2.5.1
-pillow==12.3.0
+ultralytics==8.4.239
+opencv-python==5.1.0.95      # NOT opencv-python-headless — the UI needs HighGUI
+numpy==2.5.5
+pillow==13.0.0
 
 # REST API
-fastapi==0.139.2
-uvicorn==0.51.0
+fastapi==0.168.1
+uvicorn==0.57.0
 
 # Session reports
-matplotlib==3.11.0
-reportlab==5.0.0
+matplotlib==3.11.2
+reportlab==5.1.3
 
 # --- Optional ---------------------------------------------------------------
 # onnx + onnxruntime   enable the E key (ONNX export of the CNN regressor)
@@ -29,9 +29,9 @@ reportlab==5.0.0
 #                      winget install ffmpeg
 
 # --- Identity matching (identity.py) ----------------------------------------
-truststore==0.10.4       # use the OS certificate store; without it model
+truststore==0.10.5       # use the OS certificate store; without it model
                          # downloads fail behind HTTPS-inspecting antivirus
-onnxruntime==1.29.0      # runs the ReID network. Swap for onnxruntime-gpu on
+onnxruntime==1.32.0      # runs the ReID network. Swap for onnxruntime-gpu on
                          # CUDA — on CPU the ReID pass measured 232 ms/frame.
 # Face identification needs no package: two model files, downloaded on purpose
 # (IDENTITY.md, section 2). insightface is used instead if it is installed.

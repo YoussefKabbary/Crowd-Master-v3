@@ -127,6 +127,10 @@ except ImportError:
 # Set CROWD_MASTER_CUDNN_BENCHMARK=1 to re-enable.
 torch.backends.cudnn.benchmark = os.getenv("CROWD_MASTER_CUDNN_BENCHMARK", "0") == "1"
 
+# Shown in the window title, the HUD, the API and the reports. The "v5.x" in
+# this file's header and in AUDIT.md is the history of the code it grew from.
+APP_VERSION = "3.0.0"
+
 warnings.filterwarnings("ignore")
 os.environ["KMP_DUPLICATE_LIB_OK"]         = "TRUE"
 os.environ["OPENCV_VIDEOIO_PRIORITY_MSMF"] = "0"
@@ -3016,7 +3020,7 @@ class PeakTimeTracker:
         lines: List[str] = []
 
         lines.append("=" * 70)
-        lines.append("   CROWD MASTER  |  ENTERPRISE SESSION REPORT  v5.0")
+        lines.append(f"   CROWD MASTER  |  ENTERPRISE SESSION REPORT  v{APP_VERSION}")
         lines.append("=" * 70)
         lines.append(f"  Generated   : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         lines.append(f"  Video       : {Path(cfg.VIDEO_PATH).name}")
@@ -3621,7 +3625,7 @@ def start_api(result: DetectionResult, gate_mgr: GateManager, cfg: Config,
         from fastapi import FastAPI, Header, HTTPException
         from fastapi.middleware.cors import CORSMiddleware
         import uvicorn
-        app = FastAPI(title="Crowd Master API v5")
+        app = FastAPI(title=f"Crowd Master API v{APP_VERSION}")
         origins = list(getattr(cfg, "API_ORIGINS", []) or [])
         if origins:
             app.add_middleware(CORSMiddleware, allow_origins=origins)
@@ -4208,7 +4212,7 @@ def generate_pdf_report(peak_track: PeakTimeTracker,
         cv2.line(im, (40,y), (W-40,y), col, 1)
 
     cv2.rectangle(img, (0,0), (W,80), (20,20,20), -1)
-    txt(img, "CROWD MASTER  |  Enterprise Surveillance  v5.0",
+    txt(img, f"CROWD MASTER  |  Enterprise Surveillance  v{APP_VERSION}",
         30, 50, 0.80, (255,255,255), 2)
     txt(img, f"Generated : {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         40, 108, 0.48)
@@ -4292,7 +4296,7 @@ def generate_pdf_report(peak_track: PeakTimeTracker,
 
     hrule(img, H-80)
     cv2.rectangle(img, (0,H-60), (W,H), (20,20,20), -1)
-    txt(img, "Crowd Master v5.0  |  Enterprise AI Surveillance",
+    txt(img, f"Crowd Master v{APP_VERSION}  |  Enterprise AI Surveillance",
         40, H-25, 0.42, (200,200,200))
 
     png_path = cfg.PDF_REPORT.replace(".pdf", "_report.png")
@@ -4326,7 +4330,7 @@ def generate_pdf_report(peak_track: PeakTimeTracker,
 # ══════════════════════════════════════════════════════════════
 #  MAIN RUN
 # ══════════════════════════════════════════════════════════════
-WIN_NAME = "Crowd Master v5"
+WIN_NAME = f"Crowd Master v{APP_VERSION}"
 
 
 # ══════════════════════════════════════════════════════════════
@@ -4560,7 +4564,7 @@ class VideoLauncher:
             return cfg.VIDEO_PATH if os.path.exists(cfg.VIDEO_PATH) else None
 
         root = tk.Tk()
-        root.title("Crowd Master v5  —  Select Source")
+        root.title(f"Crowd Master v{APP_VERSION}  —  Select Source")
         root.resizable(False, False)
         root.configure(bg="#1a1a2e")
 
@@ -4579,7 +4583,7 @@ class VideoLauncher:
         hdr = tk.Frame(root, bg=ACCENT, height=4)
         hdr.pack(fill="x")
 
-        tk.Label(root, text="🎥  CROWD MASTER v5",
+        tk.Label(root, text=f"🎥  CROWD MASTER v{APP_VERSION}",
                  font=("Segoe UI", 16, "bold"),
                  bg=BG, fg=ACCENT).pack(pady=(16, 2))
         tk.Label(root, text="Enterprise AI Surveillance Platform",
@@ -4784,7 +4788,7 @@ def run(cfg: Config):
         "Starting REST API...",
         "System ready!",
     ]
-    loader = LoadingScreen("Crowd Master v5  |  Enterprise Edition", load_steps)
+    loader = LoadingScreen(f"Crowd Master v{APP_VERSION}  |  Enterprise Edition", load_steps)
 
     loader.step("Loading CNN model...")
     cnn_model = CrowdCNN().to(cfg.DEVICE)
@@ -5226,7 +5230,7 @@ def run(cfg: Config):
         if display_enabled:
             cv2.setWindowTitle(
                 WIN_NAME,
-                f"Crowd Master v5  |  {frame_w}x{frame_h}  |  "
+                f"Crowd Master v{APP_VERSION}  |  {frame_w}x{frame_h}  |  "
                 f"People:{snap.final_count}  Accurate:{getattr(snap,'accurate_count',snap.final_count)}  "
                 f"Gates In:{gate_mgr.total_entry} Out:{gate_mgr.total_exit}  |  "
                 f"Spd:{player.speed:.1f}x  Zm:{pz.zoom:.1f}x  |  "
@@ -5523,7 +5527,7 @@ def run(cfg: Config):
     generate_pdf_report(peak_track, cfg, session_stats, gate_mgr)
 
     print("\n" + "="*58)
-    print("       CROWD MASTER v5  —  SESSION SUMMARY")
+    print(f"       CROWD MASTER v{APP_VERSION}  —  SESSION SUMMARY")
     print("="*58)
     for k, v in session_stats.items():
         val = v if isinstance(v, int) else f"{v:.2f}"
@@ -5559,7 +5563,7 @@ if __name__ == "__main__":
 
     # ── Startup validation ─────────────────────────────────────
     logger.info("=" * 70)
-    logger.info("CROWD MASTER v5.1  |  Enterprise AI Surveillance Platform")
+    logger.info("CROWD MASTER v%s  |  Enterprise AI Surveillance Platform", APP_VERSION)
     logger.info("=" * 70)
     logger.info(f"Device   : {cfg.DEVICE.upper()}")
     logger.info(f"FP16     : {'ON' if cfg.USE_FP16 else 'OFF'}")

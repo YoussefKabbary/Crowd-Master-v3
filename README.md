@@ -1,10 +1,12 @@
 # Crowd Master v3 — work in progress
 
-> **Not finished.** This is the development line after Crowd Master v2.2. The
-> counting, tracking and speed work is tested and measured (see "Speed" and
-> "Tests"). The watchlist identity matching is written but **not yet verified
-> against a measured false-accept rate**, so it must not be used to act on
-> anyone. For the finished, audited version see
+> **In development.** This is the line after Crowd Master v2.2. The counting,
+> tracking and speed work is tested and measured (see "Speed" and "Tests").
+> Watchlist matching and behaviour flags are measured on public footage —
+> faces on ChokePoint, appearance on ten public scenes, behaviour against three
+> labelled datasets — but **not yet on any site's own camera**. They propose
+> candidates and flags for a person to review; nothing here is to be acted on
+> alone. For the finished, audited version see
 > [Crowd-Intelligence-System](https://github.com/YoussefKabbary/Crowd-Intelligence-System).
 
 Real-time crowd analytics for video files and live cameras: person detection and
@@ -52,13 +54,16 @@ was measured on the hardware named beside it; `AUDIT.md` records what was broken
 and how each finding was reproduced.
 
 **v3, in progress (this repository)** — watchlist identity matching (face /
-appearance re-identification / clothing / gait), gated on whether a camera's
-pixels actually support the method; journeys; behaviour flags; and the v2.2
-speed work. Face matching is measured on public footage (ChokePoint: at its
-threshold no comparison between two different people passed in 81,792, and
-every face from 30 px between the eyes was matched); appearance matching is
-measured on this project's own footage. Neither is calibrated on your camera
-yet, and neither is to be acted on until it is.
+appearance re-identification / clothing), gated on whether a camera's pixels
+actually support the method; search of recorded footage by photo; journeys;
+behaviour flags; and the v2.2 speed work. Face matching is measured on public
+footage (ChokePoint: at its threshold no comparison between two different
+people passed in 81,792, and every face from 30 px between the eyes was
+matched); appearance matching on this project's own footage; behaviour flags
+against labelled public datasets (falls: 6 of the 8 a camera could see, and no
+false alarm in 42 minutes). Gait was measured and dropped: it could not tell
+people apart. Nothing is calibrated on your camera yet, and nothing is to be
+acted on until it is.
 
 ## Honest limits
 
@@ -69,9 +74,12 @@ ones. Two worth knowing before you rely on it:
   crossing one at a time and not dependable for dense two-way flow through a
   wide opening. Measured and explained
   [below](#what-gate-counting-can-and-cannot-do).
-- **Detection accuracy is unmeasured on real footage.** Every published number
-  here is a speed measurement. There is a harness for measuring accuracy
-  ([below](#measuring-accuracy)) but it needs frames you have counted by hand.
+- **Counting accuracy is unmeasured on real footage.** Detection is measured
+  on public labelled footage ([Model choice](#model-choice)): in an overhead
+  lobby the detector finds 29% of people 30–48 px tall and 55% of those
+  48–96 px, at 86% precision. How well that adds up to a count is measured by
+  a harness ([below](#measuring-accuracy)) that needs frames you have counted
+  by hand, and none have been.
 
 `AUDIT.md` records a full code review with the defects found, how each was
 measured, and what remains outstanding.
@@ -82,7 +90,7 @@ measured, and what remains outstanding.
 
 ```bash
 python -m venv venv
-venv\Scripts\python.exe -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu130
+venv\Scripts\python.exe -m pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cu132
 venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
@@ -163,6 +171,24 @@ Everything is overridable by environment variable — no code edits needed.
 the `s` pair costs about 5 ms more than the `n` pair and finds about 5 % more
 people. (An older note here said `s` was faster; that was measured at 640 px
 FP32 while labelled 960×540 FP16, see "Speed".)
+
+**YOLO26, the newest family, was measured and not adopted**
+(`tools/compare_detectors.py`, the app's own settings, public labelled footage):
+
+| | `yolov8s` (default) | `yolo26s` |
+|---|---|---|
+| people found, 30–48 px tall (CAVIAR) | 29% | 55% |
+| people found, 48–96 px tall (CAVIAR) | 55% | 86% |
+| person lying on the floor found (UR Fall) | 83% | 93% |
+| boxes that are a labelled person (CAVIAR) | **86%** | **42%** |
+| time per frame, PyTorch, RTX 3050 | **11.7 ms** | 14.3 ms |
+
+It finds far more people, small or lying down, but at the app's confidence
+(0.25) most of its extra boxes are furniture: the same chairs and wall frames,
+frame after frame. A box that never moves becomes a permanent "person" — in the
+occupancy count and, after a minute, as a loitering flag. Adopting it needs its
+own confidence threshold measured, and the identity and behaviour figures
+measured again with it. To try it: `CROWD_MASTER_BODY_MODEL=yolo26s.pt`.
 
 ### Speed
 
@@ -275,7 +301,7 @@ would have seen, frame for frame — the demo recordings are made this way.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 61 unit tests, no GPU, a few seconds
+pytest                                   # 67 unit tests, no GPU, a few seconds
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
