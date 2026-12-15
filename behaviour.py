@@ -103,6 +103,13 @@ class BehaviourMonitor:
     # compare against. A new track that appears low and wide where another
     # vanished moments before takes over its history.
     FALL_RELINK_SEC = 1.5
+    # And only a box about as long as that person stood tall. Behind a crowd
+    # barrier a spectator shows only head and shoulders, a box as wide as it
+    # is tall. On the Berlin marathon one was found just as a runner 730 px
+    # tall left the picture in front of it: it took over the runner's history
+    # and was flagged as running. Its box was 63 px long, 0.09 of the
+    # runner's height; UR Fall's fallen man lay 0.85 of his.
+    FALL_RELINK_MIN_LENGTH = 0.5
     # loitering
     LOITER_SEC = 60.0
     LOITER_RADIUS_HEIGHTS = 1.5
@@ -251,6 +258,7 @@ class BehaviourMonitor:
             # the new box lies where they stood, from the waist down
             if ot > best_t and any(abs(cx - p[1]) <= 0.5 * p[3] + 0.5 * w
                                    and p[2] - 0.1 * p[4] <= cy <= p[2] + 0.6 * p[4]
+                                   and max(w, h) >= self.FALL_RELINK_MIN_LENGTH * p[4]
                                    for p in stood):
                 best, best_t = old, ot
         if best is not None:

@@ -53,6 +53,8 @@ from collections import defaultdict, deque
 from typing import Dict, List, Tuple, Optional, Any
 from pathlib import Path
 
+from frame_sync import FrameSync, detector_boxes
+
 # Ultralytics reads this once, at import: without it, a missing optional
 # package makes it pip-install one into the running system (identity.py,
 # no_runtime_installs, has the measured case). YOLO_AUTOINSTALL=true opts in.
@@ -68,6 +70,7 @@ try:
     import torchvision.models as models
     from torch.utils.data import DataLoader, TensorDataset
     from ultralytics import YOLO
+    import gap_tracker  # noqa: F401  (registers the bytetrack-gaps tracker; after the line above)
     from PIL import Image
 except ImportError as _exc:
     # Almost always this means the script was launched with the wrong Python —
@@ -312,7 +315,12 @@ class Config:
     # compensation throws on this OpenCV 5.0 build ("GMC failed, falling back to
     # identity") so its main advantage is not actually available. bytetrack it
     # is; set CROWD_MASTER_TRACKER=botsort.yaml to reconsider on a newer OpenCV.
-    TRACKER     = os.getenv("CROWD_MASTER_TRACKER", "bytetrack.yaml")
+    # Shipped: ByteTrack told how many frames passed between detections
+    # (gap_tracker.py). Stock ByteTrack assumes one, and at the 7-10 detections
+    # a second the app manages it lost fast movers and never confirmed a new
+    # one. CROWD_MASTER_TRACKER=bytetrack.yaml gives the stock tracker.
+    TRACKER     = os.getenv("CROWD_MASTER_TRACKER",
+                            str(Path(__file__).resolve().parent / "trackers" / "bytetrack-gaps.yaml"))
 
     # ── Inference resolution ────────────────────────────────────
     # INFER_W is the long side of the frame the detector works on; the short
@@ -518,9 +526,16 @@ class Config:
     # process to end when the footage does.
     LOOP_VIDEO = os.getenv("CROWD_MASTER_LOOP", "0" if HEADLESS else "1") == "1"
     # CROWD_MASTER_RECORD=out.mp4 -> also save what the operator sees (boxes,
-    # HUD, alert banner) as a video, one frame for each source frame shown.
-    # For demos and for reviewing a session afterwards; works headless too.
+    # HUD, alert banner) as a video at the source's timing. For demos and for
+    # reviewing a session afterwards; works headless too. It costs CPU: 16 ms
+    # a 1080p frame (RecordingWriter).
     RECORD_PATH = os.getenv("CROWD_MASTER_RECORD", "")
+    # CROWD_MASTER_DISPLAY_HOLD=S -> hold the picture back at most S seconds so
+    # each frame is drawn with the boxes found on it (frame_sync.py). The hold
+    # itself follows how long detection takes. 0 shows every frame at once,
+    # with the newest boxes carried forward: no delay, boxes less exact on
+    # anyone moving fast.
+    DISPLAY_HOLD = float(os.getenv("CROWD_MASTER_DISPLAY_HOLD", "0.6"))
     
     # ── Device - Auto-detect with environment override ────────
     _device_env = os.getenv("CROWD_MASTER_DEVICE", "").lower()
@@ -1203,6 +1218,26 @@ class DetectionResult:
         self.behaviour_stats: Dict[str, Any] = {}
         self.behaviour_total = 0
         self.behaviour_last = ""
+        # How far the display holds the picture back so boxes sit on the frame
+        # they were found on (frame_sync.py). Shown on the HUD: the operator
+        # is entitled to know the view is not live to the millisecond.
+        self.display_delay_ms = 0.0
+        # Every detection, for the display to draw each frame with its own
+        # boxes. Not part of snapshot(): the display reads it by sequence.
+        self._history: deque = deque(maxlen=64)
+        self._history_seq = 0
+
+    def push_detection(self, frame_id, boxes, ids, confs, heads, orphans):
+        with self._lock:
+            self._history_seq += 1
+            self._history.append({
+                "seq": self._history_seq, "t": time.perf_counter(),
+                "frame_id": frame_id, "boxes": boxes, "ids": ids, "confs": confs,
+                "heads": heads, "orphans": orphans})
+
+    def detections_since(self, seq: int) -> list:
+        with self._lock:
+            return [e for e in self._history if e["seq"] > seq]
 
     def update(self, **kwargs):
         with self._lock:
@@ -2091,7 +2126,10 @@ class VideoPlayerThread(threading.Thread):
         self.failed: Optional[BaseException] = None
         self.loop          = bool(getattr(cfg, "LOOP_VIDEO", True))
         self.total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        self.display_queue = queue.Queue(maxsize=2)
+        # Frames carry the time they were released, for the display to hold
+        # them back by a measured amount (frame_sync.py). A few more slots,
+        # since a frame dropped here can no longer be shown with its boxes.
+        self.display_queue = queue.Queue(maxsize=8)
         self.detect_queue  = queue.Queue(maxsize=1)
 
     @property
@@ -2151,12 +2189,13 @@ class VideoPlayerThread(threading.Thread):
             else:
                 deadline = time.perf_counter()
 
+            item = (self.frame_id, frame, time.perf_counter())
             try:
-                self.display_queue.put_nowait((self.frame_id, frame))
+                self.display_queue.put_nowait(item)
             except queue.Full:
                 try: self.display_queue.get_nowait()
                 except queue.Empty: pass
-                try: self.display_queue.put_nowait((self.frame_id, frame))
+                try: self.display_queue.put_nowait(item)
                 except queue.Full: pass
 
             if self.frame_id % self.cfg.DETECT_EVERY == 0:
@@ -2205,6 +2244,7 @@ class DetectionWorker(threading.Thread):
         self.video_fps    = float(video_fps) if video_fps and video_fps > 0 else 25.0
         self._video_clock = 0.0
         self._last_fid: Optional[int] = None
+        self._tracked_fid: Optional[int] = None   # the last frame the tracker saw
         self.warmup_frame = warmup_frame
         # ★ Separate model instance for the slicing / TTA passes.
         # Ultralytics keeps ONE predictor (and its tracker state) per YOLO
@@ -2220,6 +2260,21 @@ class DetectionWorker(threading.Thread):
         self.detect_queue = detect_queue
         self.result       = result
         self.body_yolo    = body_yolo
+        # The detector's own boxes for the frame, captured before the tracker
+        # replaces them with its Kalman estimates, which trail a fast mover
+        # (frame_sync.py). Put first in the list so it runs before the
+        # tracker's callback, whenever that one gets registered.
+        self._detector_out = None
+        def _keep_detector_out(predictor, worker=self):
+            res = getattr(predictor, "results", None)
+            b = getattr(res[0], "boxes", None) if res else None
+            worker._detector_out = (None if b is None or b.is_track
+                                    else b.data.cpu().numpy().copy())
+        try:
+            body_yolo.callbacks["on_predict_postprocess_end"].insert(0, _keep_detector_out)
+        except Exception as e:
+            logger.warning("Cannot read the detector's own boxes (%s); boxes are "
+                           "drawn where the tracker estimates them.", e)
         self.head_det     = head_det
         self.fusion       = fusion
         self.slicer       = slicer
@@ -2364,6 +2419,20 @@ class DetectionWorker(threading.Thread):
             self._imgsz = new
             self._plain_ms.clear()
 
+    def _tell_tracker(self, frame_id) -> None:
+        """Tell the tracker how many frames passed since it last saw one.
+
+        Stock ByteTrack assumes one. A fast mover detected every few frames
+        outran its prediction, and a new track on one was never confirmed
+        (gap_tracker.py). Across a loop, a seek or a stall of more than two
+        seconds it is told one: a prediction that far ahead is no better."""
+        last, self._tracked_fid = self._tracked_fid, int(frame_id)
+        gap = 0 if last is None else int(frame_id) - last
+        trackers = getattr(getattr(self.body_yolo, "predictor", None), "trackers", None)
+        if trackers and hasattr(trackers[0], "frames"):
+            trackers[0].frames = gap if 1 <= gap <= 2 * self.video_fps else 1
+            trackers[0].fps = self.video_fps
+
     def _process(self, frame_id, frame):
             t0 = time.perf_counter()
             orig_h, orig_w = frame.shape[:2]
@@ -2410,16 +2479,21 @@ class DetectionWorker(threading.Thread):
             # collected below, after the body pass and any extra recall passes.
             head_job = self._head_pool.submit(
                 self.head_det.detect, small, False, self._imgsz)
+            self._tell_tracker(frame_id)
             res = self.body_yolo.track(
                 small, classes=[0], persist=True, verbose=False,
                 tracker=self.cfg.TRACKER,
                 conf=conf, iou=self.cfg.BODY_IOU, **kw)
+            det_out, self._detector_out = self._detector_out, None
             bi = np.zeros((0, 4), dtype=np.float32); bc = None; body_ids = None
             if res[0].boxes is not None and len(res[0].boxes) > 0:
                 bi = res[0].boxes.xyxy.cpu().numpy()
                 bc = res[0].boxes.conf.cpu().numpy()
                 if res[0].boxes.id is not None:
                     body_ids = res[0].boxes.id.cpu().numpy().astype(int)
+            # Where the detector saw each tracked person on this frame: drawn
+            # by the display; everything else keeps the tracker's boxes.
+            di = detector_boxes(bi, bc, det_out)
 
             body_count = len(bi)
             self._prev_body.append(body_count)   # before extras are merged in
@@ -2473,6 +2547,7 @@ class DetectionWorker(threading.Thread):
                     eb, ec = eb[keep], ec[keep]
                 if len(eb):
                     bi = np.vstack([bi, eb]).astype(np.float32)
+                    di = np.vstack([di, eb])
                     bc = np.concatenate(
                         [bc if bc is not None else np.zeros(0, np.float32), ec])
                     if body_ids is not None:
@@ -2483,6 +2558,7 @@ class DetectionWorker(threading.Thread):
                     body_count = len(bi)
 
             # ── Scale to original coords ──────────────────────
+            do = np.asarray(di, float).reshape(-1, 4) * np.array([sx, sy, sx, sy])
             bo = bi.copy()
             if len(bo) > 0:
                 bo[:, 0] *= sx; bo[:, 2] *= sx
@@ -2702,6 +2778,7 @@ class DetectionWorker(threading.Thread):
                 behaviour_total  = beh_state.get("total", 0),
                 behaviour_last   = beh_state.get("last", ""),
             )
+            self.result.push_detection(frame_id, do, body_ids, bc, hc_o, orphans)
 
     @property
     def aux_yolo(self):
@@ -3035,7 +3112,7 @@ class PeakTimeTracker:
         lines.append(f"  Device      : {cfg.DEVICE.upper()}")
         lines.append(f"  Body model  : {cfg.BODY_MODEL}")
         lines.append(f"  Head model  : {cfg.HEAD_MODEL}")
-        lines.append(f"  Tracker     : {cfg.TRACKER}")
+        lines.append(f"  Tracker     : {Path(cfg.TRACKER).name}")
         lines.append(f"  Sliced inf. : {'YES' if cfg.USE_SLICED else 'NO'}")
         lines.append("")
 
@@ -3349,6 +3426,83 @@ class AutoRetrainer(threading.Thread):
 
     def stop(self):
         self._stop.set()
+
+
+class RecordingWriter(threading.Thread):
+    """Records the operator's view (CROWD_MASTER_RECORD) without slowing it.
+
+    A 1080p frame takes 16 ms of CPU to encode, and OpenCV has no hardware
+    encoder here. Encoding on the display thread slowed the display, so the
+    recording held fewer frames than the source and played 1.7x fast. Encoding
+    on a thread of its own, and repeating each frame to keep the timing, took
+    the CPU detection needed: on the marathon clip, 18 detections a second
+    without recording became 11 with it.
+
+    So each frame shown is encoded once, on a thread at below-normal priority.
+    A frame is dropped rather than block the display when the encoder falls
+    behind. When the session ends, the file is rewritten to the source's
+    timing: each frame is held for the source frames it stood for.
+    """
+
+    def __init__(self, path: str, fps: float, size: Tuple[int, int]):
+        super().__init__(daemon=True, name="RecordingWriter")
+        self.path, self.fps, self.size = path, fps, size
+        self._writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+        self.ok = self._writer.isOpened()
+        self._q: "queue.Queue" = queue.Queue(maxsize=8)
+        self.fids: List[int] = []           # source frame of each frame written
+        self.dropped = 0
+
+    def put(self, frame: np.ndarray, fid: int) -> None:
+        try:
+            self._q.put_nowait((frame, int(fid)))
+        except queue.Full:
+            self.dropped += 1
+
+    def run(self) -> None:
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                k32 = ctypes.windll.kernel32
+                k32.SetThreadPriority(k32.GetCurrentThread(), -1)   # below normal
+            except Exception:
+                pass
+        while True:
+            item = self._q.get()
+            if item is None:
+                break
+            frame, fid = item
+            self._writer.write(frame)
+            self.fids.append(fid)
+        self._writer.release()
+
+    def close(self) -> int:
+        """Finish, then retime to the source. Returns the frames in the file."""
+        self._q.put(None)
+        self.join(timeout=120)
+        cap = 2 * max(self.fps, 1.0)
+        reps = [b - a if 1 <= b - a <= cap else 1 for a, b in zip(self.fids, self.fids[1:])] + [1]
+        if not self.fids or all(r == 1 for r in reps):
+            return len(self.fids)
+        tmp = self.path + ".retime.mp4"
+        src = cv2.VideoCapture(self.path)
+        out = cv2.VideoWriter(tmp, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, self.size)
+        written = 0
+        for r in reps:
+            ok, frame = src.read()
+            if not ok:
+                break
+            for _ in range(r):
+                out.write(frame)
+            written += r
+        src.release()
+        out.release()
+        try:
+            os.replace(tmp, self.path)
+        except OSError as e:
+            logger.warning(f"Could not retime the recording ({e}); it plays fast.")
+            return len(self.fids)
+        return written
 
 
 # ══════════════════════════════════════════════════════════════
@@ -4024,6 +4178,8 @@ class HudRenderer:
                 ("Anomaly",    f"{snap.anomaly_score:.2f}",
                  self.C_ALERT if snap.anomaly_score > 0.5 else self.C_LABEL),
                 ("Inference",  f"{snap.inference_ms:.0f} ms", self.C_LABEL),
+                ("Delay",      f"{getattr(snap, 'display_delay_ms', 0.0):.0f} ms",
+                 self.C_LABEL),
                 ("Confidence", f"{snap.adaptive_conf:.2f}",   self.C_LABEL),
                 ("Enhance",    "on" if enhance_mode else "off", self.C_LABEL),
             ]),
@@ -4241,7 +4397,7 @@ def generate_pdf_report(peak_track: PeakTimeTracker,
         ("LSTM MAE 5s",    f"{session_stats.get('mae_lstm',0):.2f}"),
         ("Body model",     cfg.BODY_MODEL),
         ("Head model",     cfg.HEAD_MODEL),
-        ("Tracker",        cfg.TRACKER),
+        ("Tracker",        Path(cfg.TRACKER).name),
         ("Sliced inf.",    "YES" if cfg.USE_SLICED else "NO"),
     ]
     for i, (label, value) in enumerate(diag):
@@ -5061,6 +5217,10 @@ def run(cfg: Config):
     quit_flag     = False
     zone_counts: Dict[str, int] = {z: 0 for z in cfg.ZONES}
     last_frame_id = 0
+    # The picture is held back until the detector has seen it, and each frame
+    # is drawn with the boxes found on it (frame_sync.py).
+    sync = FrameSync(fps, max_hold=cfg.DISPLAY_HOLD)
+    sync_seq = 0
     last_frame    = None
     needs_redraw  = True   # force the first paint
     behaviour_seen = 0     # behaviour events already given a clip
@@ -5085,12 +5245,21 @@ def run(cfg: Config):
 
     while not quit_flag:
         got_new = False
-        try:
-            fid, raw = player.display_queue.get_nowait()
-            last_frame_id = fid
-            last_frame    = raw
-            got_new       = True
-        except queue.Empty:
+        while True:
+            try:
+                sync.add_frame(*player.display_queue.get_nowait())
+            except queue.Empty:
+                break
+        for _e in result.detections_since(sync_seq):
+            sync_seq = _e["seq"]
+            sync.add_detection(_e["frame_id"], _e["t"], _e["boxes"], _e["ids"],
+                               _e["confs"], _e["heads"], _e["orphans"])
+        due = sync.next_frame(time.perf_counter())
+        if due is not None:
+            last_frame_id, last_frame = due
+            raw     = last_frame
+            got_new = True
+        else:
             raw = last_frame
 
         if raw is None:
@@ -5157,18 +5326,20 @@ def run(cfg: Config):
         if show_heatmap:
             display = heatmap.render(display, alpha=0.55)
 
-        if show_boxes and snap.body_boxes is not None and len(snap.body_boxes) > 0:
-            draw_boxes(display, np.asarray(snap.body_boxes) * vs,
-                       snap.body_ids, snap.body_confs,
+        # Boxes and heads for the frame on screen, not for the newest result.
+        sb, si, sc = sync.boxes_for(last_frame_id)
+        if show_boxes and len(sb) > 0:
+            draw_boxes(display, sb * vs, si, sc,
                        snap.crowd_thr, cfg,
                        flagged=getattr(snap, "flagged_tracks", None),
                        person_of=getattr(snap, "track_person", None),
                        behaviour=getattr(snap, "behaviour_tracks", None))
 
         if show_heads:
+            sh, so = sync.heads_for(last_frame_id, sb, si)
             draw_heads(display,
-                       [(int(x * vs), int(y * vs)) for (x, y) in snap.head_centers or []],
-                       [(int(x * vs), int(y * vs)) for (x, y) in snap.orphan_heads or []],
+                       [(int(x * vs), int(y * vs)) for (x, y) in sh],
+                       [(int(x * vs), int(y * vs)) for (x, y) in so],
                        cfg)
 
         if show_zones:
@@ -5219,21 +5390,29 @@ def run(cfg: Config):
         if cfg.RECORD_PATH and got_new:
             if rec_writer is None:
                 rec_size = (display.shape[1], display.shape[0])
-                rec_writer = cv2.VideoWriter(
-                    cfg.RECORD_PATH, cv2.VideoWriter_fourcc(*"mp4v"),
-                    float(fps) if fps and fps > 0 else 25.0, rec_size)
-                if not rec_writer.isOpened():
+                rec_writer = RecordingWriter(
+                    cfg.RECORD_PATH, float(fps) if fps and fps > 0 else 25.0, rec_size)
+                if rec_writer.ok:
+                    rec_writer.start()
+                else:
                     logger.warning(f"Cannot record to {cfg.RECORD_PATH}")
                     cfg.RECORD_PATH, rec_writer = "", None
             if rec_writer is not None:
-                rec_writer.write(display if (display.shape[1], display.shape[0]) == rec_size
-                                 else cv2.resize(display, rec_size))
+                # Each frame shown, once; the writer restores the source's timing
+                # when the session ends (RecordingWriter). A copy when a window
+                # is open: its controls are drawn on `display` after this.
+                if (display.shape[1], display.shape[0]) != rec_size:
+                    rec_writer.put(cv2.resize(display, rec_size), last_frame_id)
+                else:
+                    rec_writer.put(display.copy() if display_enabled else display,
+                                   last_frame_id)
                 rec_frames += 1
 
         now_t = time.perf_counter()
         fps_hist.append(1.0 / (now_t - last_draw_t + 1e-9))
         last_draw_t = now_t
-        result.update(display_fps=float(np.mean(fps_hist)))
+        result.update(display_fps=float(np.mean(fps_hist)),
+                      display_delay_ms=sync.hold * 1000.0)
 
         _gsel = (f"[G{gate_mgr.gates[gate_mgr.selected_idx].gate_id} sel | R=rev ESC=desel]  "
                  if 0 <= gate_mgr.selected_idx < len(gate_mgr.gates) else "")
@@ -5262,7 +5441,8 @@ def run(cfg: Config):
             quit_flag = True
             continue
 
-        if player.ended.is_set() and player.display_queue.empty():
+        if (player.ended.is_set() and player.display_queue.empty()
+                and not sync.has_frames()):
             if player.failed is None:
                 logger.info("End of source reached — stopping.")
             quit_flag = True
@@ -5488,10 +5668,18 @@ def run(cfg: Config):
     learner.stop()
     if recorder is not None:
         recorder.stop()
+    _ss = sync.stats()
+    if _ss["shown"]:
+        logger.info("Picture held back a median %.0f ms (95th percentile %.0f ms) so "
+                    "boxes sit on the frame they were found on; %d of %d frames shown "
+                    "before their detection arrived, with boxes carried forward.",
+                    _ss["hold_ms_median"], _ss["hold_ms_p95"], _ss["late"], _ss["shown"])
     if rec_writer is not None:
-        rec_writer.release()
+        _in_file = rec_writer.close()
         logger.info(f"Recorded {rec_frames} frames of the operator's view to "
-                    f"{cfg.RECORD_PATH} ({player.frames_served} served)")
+                    f"{cfg.RECORD_PATH} ({player.frames_served} served, "
+                    f"{rec_writer.dropped} not encoded in time, {_in_file} in the file "
+                    f"at the source's timing)")
     drift_det.close()
     csv_log.close()
     # ★ FIX: the model and buffer used to be written out unconditionally on every

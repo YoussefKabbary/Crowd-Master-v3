@@ -2,7 +2,7 @@
 """Do the behaviour flags catch what they describe? Measured on labelled footage.
 
     python tools/measure_behaviour_truth.py --caviar DIR --urfd DIR --avenue DIR [--out report.md]
-        [--cache DIR] [--run-speed 2.0]
+        [--cache DIR] [--run-speed 2.0] [--rate R [--live [--no-predict]]] [--tracker YAML]
 
 tools/measure_behaviour.py can only count false alarms: nothing happens in
 ordinary footage. This runs the same monitor, with the same detector and
@@ -38,6 +38,14 @@ but nothing is detected again, so trying another --run-speed (the running
 flag's threshold, in body heights per second) costs minutes, not the GPU.
 tools/measure_gait.py reads the same files.
 
+--rate R replays those tracks examining only R frames a second, as the live
+app does; the tracker still saw every frame. --live runs the tracker itself on
+only those frames, as the live app does, telling it of the frames between
+(gap_tracker.py); --no-predict leaves that out, as the app did
+before. Their tracks are cached apart from the every-frame ones. --tracker
+picks another ultralytics tracker; one that takes the time between frames
+(ultralytics-tracker) is given the real time.
+
 Ground truth taken from the labels:
   running   a CAVIAR person labelled "running" for at least RUN_MIN_SEC, or
             an Avenue event judged to be someone running; the event counts as
@@ -70,6 +78,7 @@ sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 import behaviour as bh                                       # noqa: E402
+from gap_tracker import predict_skipped  # noqa: E402  (and registers bytetrack-gaps)
 
 RUN_MIN_SEC = 0.6          # the flag's own hold time: shorter cannot be caught
 MATCH_SLACK_SEC = 1.0
@@ -176,8 +185,13 @@ def caviar_truth(xml_path: Path, fps: float, loiter_sec: float) -> List[TruthEve
 
 # ── running the monitor ──────────────────────────────────────────────────────
 def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str = "",
-             rate: float = 0.0):
-    cached = (Path(cache) / f"{path.parent.name}-{path.stem}{'-right' if right_half else ''}.tracks.npz"
+             rate: float = 0.0, live: bool = False, predict: bool = True,
+             tracker: str = "bytetrack.yaml"):
+    live = bool(live and rate)
+    tag = f"-live{rate:g}{'' if predict else '-nopredict'}" if live else ""
+    if Path(tracker).stem != "bytetrack":
+        tag += "-" + Path(tracker).stem
+    cached = (Path(cache) / f"{path.parent.name}-{path.stem}{'-right' if right_half else ''}{tag}.tracks.npz"
               if cache else None)
     replay = None
     if cached is not None and cached.exists():
@@ -188,6 +202,10 @@ def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str
     else:
         from ultralytics import YOLO
         det = YOLO(str(ROOT / "yolov8s.pt"))
+        # A tracker that models time (ultralytics-tracker) reads it from the
+        # source's frame rate, which a single image does not have: 1/30 s.
+        det.add_callback("on_predict_start",
+                         lambda p: setattr(p.dataset, "fps", 1.0 / det.frame_dt))
     kept_f, kept_t, kept_b = [], [], []
     mon = bh.BehaviourMonitor(enabled=FLAGS)
     mon.LOITER_SEC = loiter_sec
@@ -197,15 +215,20 @@ def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str
         fps = 25.0
     events, idx = [], -1
     heights = []
+    tracked_at = None                     # the last frame the tracker saw (--live)
+    if replay is None:
+        det.frame_dt = 1.0 / fps
     while True:
         ok, frame = cap.read()
         if not ok:
             break
         idx += 1
         # --rate: examine only as many frames a second as the live app manages.
-        # Tracks still come from every frame, so ids are as stable as they were
-        # at full rate: this isolates what the rules see, not the tracker.
-        if rate and replay is not None and int(idx * rate / fps) == int((idx - 1) * rate / fps) and idx:
+        # Without --live the tracks still come from every frame, so ids are as
+        # stable as at full rate: that isolates what the rules see. With it,
+        # the tracker sees only the frames examined, as in the app.
+        examine = not rate or idx == 0 or int(idx * rate / fps) != int((idx - 1) * rate / fps)
+        if not examine and (replay is not None or live):
             continue
         if right_half:
             frame = np.ascontiguousarray(frame[:, frame.shape[1] // 2:])
@@ -214,8 +237,16 @@ def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str
             boxes = np.asarray([b for b, _ in rows], np.float32).reshape(-1, 4)
             ids = np.asarray([t for _, t in rows], int)
         else:
+            trackers = getattr(getattr(det, "predictor", None), "trackers", None)
+            if live and predict and trackers and tracked_at is not None:
+                if hasattr(trackers[0], "frames"):       # gap_tracker: told, it does the rest
+                    trackers[0].frames, trackers[0].fps = idx - tracked_at, fps
+                else:
+                    predict_skipped(trackers[0], idx - tracked_at - 1)
+            det.frame_dt = (idx - tracked_at if live and predict and tracked_at is not None else 1) / fps
+            tracked_at = idx
             r = det.track(frame, classes=[0], persist=True, verbose=False,
-                          tracker="bytetrack.yaml", conf=0.25, iou=0.45)[0]
+                          tracker=tracker, conf=0.25, iou=0.45)[0]
             if r.boxes is None or r.boxes.id is None:
                 boxes, ids = np.zeros((0, 4), np.float32), np.zeros(0, int)
             else:
@@ -224,6 +255,8 @@ def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str
             kept_f += [idx] * len(ids)
             kept_t += list(ids)
             kept_b += list(boxes)
+            if not examine:
+                continue                  # tracked on every frame, examined at the rate
         heights += list(boxes[:, 3] - boxes[:, 1])
         events += mon.update(boxes, ids, frame_id=idx, at=idx / fps, frame=frame)
     cap.release()
@@ -285,6 +318,12 @@ def main() -> int:
     ap.add_argument("--cache", default="", help="keep the tracks here and replay them on later runs")
     ap.add_argument("--rate", type=float, default=0.0,
                     help="replaying: examine only this many frames a second, as the live app does")
+    ap.add_argument("--live", action="store_true",
+                    help="with --rate: run the tracker on those frames only, as the live app does")
+    ap.add_argument("--no-predict", action="store_true",
+                    help="with --live: do not tell the tracker of the frames skipped (the app before)")
+    ap.add_argument("--tracker", default="bytetrack.yaml",
+                    help="ultralytics tracker config (name or path)")
     ap.add_argument("--run-speed", type=float, default=bh.BehaviourMonitor.RUN_HEIGHTS_PER_SEC,
                     help="the running flag's threshold, body heights per second")
     a = ap.parse_args()
@@ -304,7 +343,9 @@ def main() -> int:
     if a.caviar:
         for mpg in sorted(Path(a.caviar).glob("*.mpg")):
             xml = mpg.with_name(mpg.stem + ".gt.xml")
-            flags, fps, n, st, hts = run_clip(mpg, a.loiter_sec, cache=a.cache, rate=a.rate)
+            flags, fps, n, st, hts = run_clip(mpg, a.loiter_sec, cache=a.cache, rate=a.rate,
+                                               live=a.live, predict=not a.no_predict,
+                                               tracker=a.tracker)
             truth = caviar_truth(xml, fps, a.loiter_sec) if xml.exists() else []
             for t in truth:
                 t.fps = fps
@@ -324,7 +365,9 @@ def main() -> int:
             if len(row) > 2 and row[2].strip() == "1":
                 urfd_lying[row[0]] = urfd_lying.get(row[0], 0) + 1
         for mp4 in sorted(Path(a.urfd).glob("*-cam0.mp4")):
-            flags, fps, n, st, hts = run_clip(mp4, a.loiter_sec, right_half=True, cache=a.cache, rate=a.rate)
+            flags, fps, n, st, hts = run_clip(mp4, a.loiter_sec, right_half=True, cache=a.cache, rate=a.rate,
+                                               live=a.live, predict=not a.no_predict,
+                                               tracker=a.tracker)
             name = mp4.stem
             truth = []
             if name.startswith("fall-"):
@@ -353,7 +396,9 @@ def main() -> int:
         clips = ([(p, "test") for p in sorted((A / "testing_videos").glob("*.avi"))]
                  + [(p, "train") for p in sorted((A / "training_videos").glob("*.avi"))])
         for avi, part in clips:
-            flags, fps, n, st, hts = run_clip(avi, a.loiter_sec, cache=a.cache, rate=a.rate)
+            flags, fps, n, st, hts = run_clip(avi, a.loiter_sec, cache=a.cache, rate=a.rate,
+                                               live=a.live, predict=not a.no_predict,
+                                               tracker=a.tracker)
             name = f"avenue-{part}-{avi.stem}"
             truth, maybe = [], []
             if part == "test":

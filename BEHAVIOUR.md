@@ -188,24 +188,37 @@ Speed alone cannot separate a jog from a brisk walk or a fall — the fastest
 ordinary walker on the promenade measured 1.49. Catching joggers needs another
 cue, such as the legs from the pose model, and that is not built.
 
-**At the rate the live app runs.** The figures above examine every frame of
-the footage. The live app examines as many frames as it keeps up with. On this
-laptop that is about 7.6 a second on a 720p street with identity on, 6–10 on a
-1080p street with identity off, and 2.7 with it on. The same tracks, replayed
-at the live rates (`--rate`):
+**At the rate the live app runs.** The figures above track every frame of
+the footage. The live app detects on as many frames as it keeps up with: on
+this laptop about 7.6 a second on a 720p street with identity on, 6–10 on a
+1080p street with identity off, and 2.7 with it on. An earlier version of this
+section replayed the every-frame tracks at those rates and found 5 runners of
+12 at 7 a second. That was wrong: the live tracker never has every-frame
+tracks. Tracked at the rate itself (`--rate R --live`), stock ByteTrack lost
+the runners, and now the tracker is told the frames it skipped (README,
+*Tracking at the live rate*):
 
-| frames examined a second | runners caught, of the 12 it can see | false running flags, 41.9 min | falls caught, of 8 | false falls |
+| tracker, frames a second | runners caught, of the 12 it can see | false running flags, 41.9 min | falls caught, of 8 | false falls |
 |---|---|---|---|---|
-| every frame (25–30) | 5 | 0 | 6 | 0 |
-| 10 | 5 | 1 | 6 | 0 |
-| 7 | 5 | 0 | 6 | 0 |
+| ByteTrack, every frame (25–30) | 5 | 0 | 6 | 0 |
+| stock ByteTrack, 10 | 1 | 0 | 2 | 0 |
+| stock ByteTrack, 7 | 0 | 0 | 1 | 0 |
+| stock, skipped frames predicted, 10 | 3 | 0 | 6 | 0 |
+| stock, skipped frames predicted, 7 | 0 | 0 | 5 | 0 |
+| **gaps told (default), 10** | **4** | **0** | **6** | **0** |
+| **gaps told (default), 7** | **5** | **0** | **5** | **0** |
+| Ultralytics Tracker, every frame | 7 | 3 | 4 | 0 |
+| Ultralytics Tracker, 10 | 4 | 1 | 4 | 0 |
+| Ultralytics Tracker, 7 | 0 | 0 | 4 | 0 |
 
-The flag at 10 a second is at exactly the threshold, 2.0 body heights/s, on
-an Avenue test clip where no running is labelled.
+Six of the seven runners missed at 7 a second are missed at full rate too;
+four of them jog at 1.1–1.5 body heights/s, under the threshold. The
+Ultralytics Tracker (2026) catches more runners at full rate but raises false
+flags and loses half the falls, so it is not used.
 
 Running used to need five sightings inside its 0.6 s window. At 7 frames a
 second that is every frame examined, so one missed detection silenced the rule,
-and it caught 3 of the 12. It now needs four sightings, which still gives three
+and on replayed tracks it caught 3 of the 12. It now needs four sightings, which still gives three
 steps, so one tracker jump cannot carry the median. It also needs the person in
 at least half the frames examined over the window. That keeps out tracks seen
 in only a few scattered frames, which at full rate raised a false flag.
@@ -225,6 +238,16 @@ false-alarm rate on a site has to be measured there (see *Review*).
 ---
 
 ## Bugs the tests and the footage found
+
+- **A spectator handed a runner's history.** The fall relink below gave a new
+  track the history of one that had just vanished, if the new box was low and
+  wide where that person stood. Behind a crowd barrier a spectator shows only
+  head and shoulders, a box as wide as it is tall. On the Berlin marathon one
+  was found just as a runner 730 px tall left the picture in front of it: it
+  took over the runner's history and was flagged as running, in two runs of
+  two. The new box must now be at least half as long as the vanished person
+  stood tall (`FALL_RELINK_MIN_LENGTH`). UR Fall's fallen man lay 0.85 of his
+  height; the spectator was 0.09.
 
 - **A fall lost with the track.** A falling body changes shape faster than the
   tracker's motion model allows, and a person on the floor is harder to detect,

@@ -1,0 +1,9 @@
+# ByteTrack, told how many frames passed between updates (gap_tracker.py).
+# The thresholds are ultralytics' bytetrack.yaml defaults.
+tracker_type: bytetrack-gaps
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.25
+track_buffer: 30
+match_thresh: 0.8
+fuse_score: True

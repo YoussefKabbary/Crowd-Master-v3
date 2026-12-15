@@ -167,6 +167,21 @@ def test_fall():
     run(mon, swap)
     check("an upright newcomer does not inherit a vanished track",
           len(mon._hist[2]) == 60, f"{len(mon._hist[2])} points")
+    # Behind a crowd barrier a spectator shows only head and shoulders: a box
+    # about as wide as it is tall, which reads as lying down. On the Berlin
+    # marathon one was found the moment a runner 730 px tall left the picture
+    # in front of it, took over the runner's history and was flagged as
+    # running. These are those boxes. Nobody lies down in a box a tenth as
+    # long as they stood tall.
+    mon = bh.BehaviourMonitor(enabled=["running", "fall"])
+    runner = [[(1, np.array([1500 - 80 * i, 284, 1828 - 80 * i, 1014], np.float32))]
+              for i in range(19)]                               # ends at x 60-388
+    spectator = [[(2, np.array([244, 560, 307, 616], np.float32))] for _ in range(30)]
+    ev = run(mon, runner + [[] for _ in range(4)] + spectator)
+    check("a head and shoulders where a runner left is not the runner, fallen",
+          len(mon._hist[2]) == 30 and not [e for e in ev if e.track_id == 2],
+          f"{len(mon._hist[2])} points; flags on it: "
+          + "; ".join(e.evidence for e in ev if e.track_id == 2))
 
 
 def test_loitering():

@@ -82,6 +82,11 @@ ones. Two worth knowing before you rely on it:
   a harness ([below](#measuring-accuracy)) that needs frames you have counted
   by hand, and none have been.
 
+- **Work in progress (December 2026).** The live-rate tracker
+  ([below](#tracking-at-the-live-rate)) is measured on labelled footage and a
+  marathon clip. It is not yet re-measured on the ten ordinary scenes for
+  false flags.
+
 `AUDIT.md` records a full code review with the defects found, how each was
 measured, and what remains outstanding.
 
@@ -142,7 +147,7 @@ Everything is overridable by environment variable — no code edits needed.
 | `CROWD_MASTER_FP16` | `0` | FP16 for the PyTorch models; measured no faster, so off |
 | `CROWD_MASTER_BODY_MODEL` | `yolov8s.pt` | body detector weights |
 | `CROWD_MASTER_HEAD_MODEL` | `yolov8s-pose.pt` | pose model used for heads |
-| `CROWD_MASTER_TRACKER` | `bytetrack.yaml` | or `botsort.yaml` |
+| `CROWD_MASTER_TRACKER` | `trackers/bytetrack-gaps.yaml` | ByteTrack told the frames between detections ("Tracking at the live rate"); `bytetrack.yaml` is the stock one |
 | `CROWD_MASTER_ONLINE_LEARNING` | `0` | see "Online learning" below |
 | `CROWD_MASTER_LOG_EVERY_SEC` | `2` | CSV sampling interval |
 | `CROWD_MASTER_CUDNN_BENCHMARK` | `0` | cuDNN autotune — see "Startup time" |
@@ -159,7 +164,8 @@ Everything is overridable by environment variable — no code edits needed.
 | `CROWD_MASTER_HEADLESS` | `0` | no window, no key waits |
 | `CROWD_MASTER_MAX_FRAMES` | `0` | stop after N frames (0 = unlimited) |
 | `CROWD_MASTER_LOOP` | `1` (`0` headless) | loop the video at end |
-| `CROWD_MASTER_RECORD` | — | also save what the operator sees (boxes, HUD, alert banner) to this video file |
+| `CROWD_MASTER_RECORD` | — | also save what the operator sees (boxes, HUD, alert banner) to this video file, at the source's timing; costs CPU (see "Boxes on the frame they were found on") |
+| `CROWD_MASTER_DISPLAY_HOLD` | `0.6` | most seconds the picture is held back so boxes sit on the frame they were found on; `0` = no hold |
 | `CROWD_MASTER_ZONES` | one prayer hall's | JSON `{"name": [x1, y1, x2, y2]}` in frame fractions; `{}` for none (see "Zones") |
 | `CROWD_MASTER_API_HOST` | `127.0.0.1` | see "API" below |
 | `CROWD_MASTER_API_PORT` | `5055` | |
@@ -220,6 +226,82 @@ run back to back):
 
 People found are detections at conf 0.25, not verified matches. The identity
 stage still receives the full-resolution frame; only detection is affected.
+
+### Boxes on the frame they were found on
+
+Detection runs behind the picture. Its newest result is for a frame one to
+five frames older than the newest frame. The tracker's box itself trails a
+fast mover, because it is a Kalman estimate. The display used to draw the
+newest result on the newest frame. With people walking, that did not show.
+On a marathon clip, a runner's box sat beside the runner.
+
+Now the picture is held back until the detector has seen it. Each frame is
+drawn with the detector's own boxes from the detections on either side of
+it, interpolated per track (`frame_sync.py`). The hold follows how long
+detection takes, the 95th percentile of recent waits, and is never more than
+`CROWD_MASTER_DISPLAY_HOLD` seconds (0.6). The HUD shows it as **Delay**. A
+frame whose detection comes later than that is drawn with the newest boxes
+carried forward. Counting, behaviour and identity still use the tracker's
+boxes, on which they were measured.
+
+Berlin marathon clip, 1080p, RTX 3050 laptop, identity on. Runners 350 px
+and taller; each drawn box is compared with a full-resolution reference
+detection on the same frame (`tools/measure_box_alignment.py`):
+
+| Drawn | Detection | Picture delay | Box overlap (median IoU) | IoU 0.5 or more | Runners with a box |
+|---|---|---|---|---|---|
+| Before: newest result on the newest frame ¹ | 15 a second | none | 0.36 | 27% | 20% |
+| `CROWD_MASTER_DISPLAY_HOLD=0`: newest boxes carried forward | 18 | none | 0.54 | 58% | 49% |
+| **Held back** (default) | 14 | 0.18 s (95th percentile 0.33) | **0.91** | **97%** | **81%** |
+| Held back, stock ByteTrack | 16 | 0.17 s (0.30) | 0.93 | 96% | 75% |
+| Held back, while recording | 11 | 0.22 s (0.50) | 0.89 | 95% | 78% |
+
+¹ Measured while recording, with the recording as it was before the change below.
+
+With the stock tracker, the runners without a box were nearly all found by
+the detector (97%) but not yet taken up by the tracker (80%). A new track is shown from its second
+detection, and half of these runners were at the edge of the frame.
+
+**Recording** (`CROWD_MASTER_RECORD`) encodes each frame shown once, on a
+low-priority thread. When the session ends, it rewrites the file to the
+source's timing. It used to encode on the display thread, which held the
+recording to the frames the display managed, so at 1080p the file played 1.7
+times too fast. Encoding costs CPU: 16 ms per 1080p frame with OpenCV's MPEG-4
+encoder, the cheapest one available here. On the laptop above, detection fell
+from 14 to 11 a second while recording.
+
+### Tracking at the live rate
+
+The app detects on as many frames as it keeps up with: 7 to 17 a second on the
+laptop above, of 25 or 30. ByteTrack as ultralytics ships it assumes it sees
+every frame. Each update moves every track on by one frame, so a runner
+detected every third frame was predicted a third of the way, missed, and given
+a new id. A new track is confirmed only if its next detection overlaps its
+first, and with frames skipped a sprinter's does not, so a runner first seen
+mid-stride was never tracked at all.
+
+`gap_tracker.py` (`trackers/bytetrack-gaps.yaml`, the default) tells the
+tracker how many frames passed since its last update. Every track is moved on
+by all of them, and a new track is confirmed by a detection of the same size
+within the distance a sprint, 4 body heights a second, covers in that time.
+Detected on every frame it tracks exactly as ByteTrack does (a unit test).
+
+Labelled footage (BEHAVIOUR.md, 41.9 minutes), tracked at the rate the live
+app examines:
+
+| tracker, detections a second | runners caught, of 12 | falls caught, of 8 | false running or fall flags |
+|---|---|---|---|
+| stock ByteTrack, 7 | 0 | 1 | 0 |
+| **gaps told, 7** | **5** | **5** | **0** |
+| stock ByteTrack, 10 | 1 | 2 | 0 |
+| **gaps told, 10** | **4** | **6** | **0** |
+| either, every frame | 5 | 6 | 0 |
+
+On the marathon clip, 45% of a near runner's steps from one detection to the
+next ended its track; with the skipped frames predicted, 19-22%. Gate counting
+passes unchanged. The Ultralytics Tracker (2026) was tried too: 4 falls of 8
+at every rate, and false running flags. `CROWD_MASTER_TRACKER=bytetrack.yaml`
+gives the stock tracker back.
 
 ### Startup time
 
@@ -296,7 +378,8 @@ venv/Scripts/python.exe crowd_master_v3.py
 
 Runs with no window, stops on its own, and writes the CSV, TXT and PDF reports.
 Add `CROWD_MASTER_RECORD=view.mp4` to keep a video of exactly what the operator
-would have seen, frame for frame — the demo recordings are made this way.
+would have seen, at the source's timing — the demo recordings are made this way.
+Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ## Tests
 
@@ -380,6 +463,9 @@ Everything lands in `DATA/` (or `CROWD_MASTER_DATA_DIR`):
 | `tools/profile_worker.py` | times each stage of the real detection thread |
 | `tools/bench_speed.py` | times the two networks alone |
 | `tools/export_trt.py` | builds TensorRT engines |
+| `frame_sync.py` | holds the picture back so each frame is drawn with its own boxes |
+| `tools/measure_box_alignment.py` | how well the drawn boxes sit on the people, on any clip |
+| `gap_tracker.py`, `trackers/bytetrack-gaps.yaml` | ByteTrack told how many frames passed between detections |
 | `AUDIT.md` | code review: defects, measurements, what is outstanding |
 
 ## Notes
