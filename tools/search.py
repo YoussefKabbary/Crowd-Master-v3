@@ -19,6 +19,12 @@ and nothing more.
 
 Each sighting is a burst of six crops two frames apart, the same unit the live
 system decides on, so the scores mean the same thing in both places.
+
+Where a person comes close enough for their face (30 px between the eyes) and
+the entry was enrolled with one — from a photo, say — the face ranks them
+alone: the right person measured 7 to 12 sd above a typical stranger on
+ChokePoint, appearance rarely reaches 3. Everyone else is ranked by
+appearance, as before.
 """
 
 from __future__ import annotations
@@ -53,6 +59,7 @@ def scan(eng, entry, video, step, k):
         print(f"  cannot open {video}")
         return []
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    want_face = "face" in eng.backends and bool(entry.vectors("face"))
     open_bursts = defaultdict(list)            # tid -> [(frame, box, sighting)]
     results = []
     idx = -1
@@ -70,6 +77,10 @@ def scan(eng, entry, video, step, k):
             if box[3] - box[1] < idm.Capability.CLOTH_MIN_H:
                 continue
             s = eng.sighting(frame, box)
+            if want_face:
+                v = eng.backends["face"].embed(frame, box)   # gates itself on eye distance
+                if v is not None:
+                    s["face"] = v
             if not s:
                 continue
             burst = open_bursts[int(tid)]
@@ -135,7 +146,7 @@ def main() -> int:
     a = ap.parse_args()
 
     data = Path(a.data_dir or os.getenv("CROWD_MASTER_DATA_DIR", ROOT / "DATA"))
-    eng = idm.IdentityEngine(str(data), device="cuda", enable_face=False,
+    eng = idm.IdentityEngine(str(data), device="cuda", enable_face=True,
                              enable_reid=True, force_reid=a.reid)
     entry = eng.watchlist.get(a.id)
     if entry is None:

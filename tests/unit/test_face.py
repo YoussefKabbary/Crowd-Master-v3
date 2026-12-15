@@ -108,3 +108,23 @@ def test_a_face_below_the_gate_is_not_looked_at():
                       pose=_pose_with_eyes(box, 12.0), frame_id=1)
     assert face.calls == 0
     assert out["candidates"] == 0
+
+
+def test_search_ranks_by_face_alone_when_both_sides_have_one():
+    rng = np.random.default_rng(5)
+    eng = idn.IdentityEngine(tempfile.mkdtemp(prefix="cm_face_"), device="cpu",
+                             enable_face=False, enable_reid=False,
+                             enable_clothing=False, enable_gait=False)
+    face, other_face, shirt = (rng.normal(size=n).astype(np.float32) for n in (512, 512, 64))
+    entry = idn.WatchlistEntry(person_id="p1", label="TEST")
+    entry.add_embedding("face", face)
+    entry.add_embedding("clothing", shirt)
+    k = eng.TRACKLET_SIGHTINGS
+    same = eng.score_tracklet([{"face": face, "clothing": shirt}] * k, entry)
+    # a stranger in the same shirt: the face decides, the shirt does not lift them
+    stranger = eng.score_tracklet([{"face": other_face, "clothing": shirt}] * k, entry)
+    # nobody close enough for a face: appearance, as before
+    far = eng.score_tracklet([{"clothing": shirt}] * k, entry)
+    assert same[1] == "face" and same[0] > 7
+    assert stranger[1] == "face" and stranger[0] < 3
+    assert far[1] == "clothing"

@@ -199,7 +199,7 @@ It is still not identification from a photograph taken on another day. Run the
 tool on footage from your own camera before deciding which case you are in:
 
 ```bash
-..\crowd-master-v2\venv\Scripts\python.exe tools\measure_scenes.py clip1.mp4 clip2.mp4 --out scenes.md
+venv\Scripts\python.exe tools\measure_scenes.py clip1.mp4 clip2.mp4 --out scenes.md
 ```
 
 ---
@@ -215,7 +215,7 @@ the pixels actually support are allowed to run.
 | `face` | 30 px between the eyes | "this is that person" |
 | `reid` | 96 px person height | "this is the same body I saw before" |
 | `clothing` | 48 px person height | "dressed the same, this session, this light" |
-| `gait` | 128 px + a full walking cycle | corroboration only, never alone |
+| `gait` | — | nothing: measured, it cannot tell people apart (*Gait — measured*) |
 
 Measured on this project's own 640×360 CCTV clip: **3.2 px** between the eyes
 (median), **94 px** person height. So on that footage face matching is
@@ -337,6 +337,29 @@ the opposite problem: it looked for the face in the top of a photo, where the
 live path looks on a body, and cut a head-and-shoulders photo through the face.
 Both are fixed and tested (`tests/unit/test_face.py`).
 
+### Gait — measured, and not used
+
+The gait method described a walk by how the person's box width/height ratio
+oscillates with the stride. `tools/measure_gait.py` asked it the easiest
+question there is: cut one walk into two stretches a second apart — same
+person, same camera, same clothes — and see whether they look more alike than
+the walks of two different people. On CUHK Avenue, 83 people walking at 128 px
+or taller:
+
+| | similarity |
+|---|---|
+| same person, two stretches of one walk | 0.945 ± 0.046 |
+| two different people | 0.943 ± 0.052 |
+
+A separation of d′ = 0.05: none. The right person's other stretch ranked first
+0% of the time (chance 1%), and 82% of strangers passed the 0.90 threshold,
+exactly as often as the right person did. A method strangers pass as often as
+the right person cannot even corroborate, so the engine no longer runs it;
+`CROWD_MASTER_ID_GAIT=1` logs why and does nothing. Gait recognition needs a
+real silhouette and a trained network, and a box ratio is neither. The class
+and the tool stay, so that a better descriptor is measured the same way before
+anything uses it.
+
 ### False accepts
 
 `tests/test_identity.py` enrols one real person and tests three others who are
@@ -427,6 +450,25 @@ what keeps the match alive under different lighting (see *Lighting* above). If
 the frame holds more than one person it refuses to guess and lists each box;
 pass the right one with `--box x1,y1,x2,y2`.
 
+### Search footage by photo
+
+```bash
+venv\Scripts\python.exe tools\enrol.py add --id w1 --label "Name" photo.jpg
+venv\Scripts\python.exe tools\search.py --id w1 recording.mp4 --top 10 --out sheet.jpg
+```
+
+Ranks everyone in a recording by resemblance to the entry, in standard
+deviations above a typical stranger, and draws a contact sheet for a person to
+look through. Where someone comes close enough for their face (30 px between
+the eyes) and the entry has one — from a photo, say — the face ranks them on
+its own; everyone else is ranked by appearance.
+
+Measured end to end on ChokePoint: one man enrolled from a single
+head-and-shoulders photo cut from one recording, and the other recording
+searched — 79 s, 25 people walking through, all of them scored. He ranked
+first, 13.1 standard deviations above a typical stranger; the next, a
+stranger, 3.2. The highest any stranger reached on ChokePoint was 6.8.
+
 The tool reports which methods it could extract from each photo. A clothing
 signature is only taken from a **full-body** photo — from a head-and-shoulders
 mugshot the histogram would describe skin, hair and background, and would then
@@ -474,7 +516,7 @@ GET  /api/watchlist             entries — never the embeddings
 | `CROWD_MASTER_ID_FACE` | `1` | needs the two face model files (section 2) |
 | `CROWD_MASTER_ID_REID` | `auto` | `1` forces it on a CPU-only install |
 | `CROWD_MASTER_ID_CLOTHING` | `1` | the workhorse at CCTV resolution |
-| `CROWD_MASTER_ID_GAIT` | `0` | experimental, corroboration only |
+| `CROWD_MASTER_ID_GAIT` | `0` | no effect: gait is measured useless and does not run; `1` logs why |
 | `CROWD_MASTER_ID_RATE` | `6` | watchlist checks per second |
 | `CROWD_MASTER_ID_ZOOM` | `1` | re-inspect at native resolution |
 | `CROWD_MASTER_JOURNEY` | `1` | build journeys |

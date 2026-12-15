@@ -22,8 +22,6 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 ASSETS = ROOT / "venv/Lib/site-packages/ultralytics/assets"
-if not ASSETS.exists():                 # v3 runs against the v2 virtualenv
-    ASSETS = ROOT.parent / "crowd-master-v2/venv/Lib/site-packages/ultralytics/assets"
 if not ASSETS.exists():
     import ultralytics
     ASSETS = Path(ultralytics.__file__).parent / "assets"

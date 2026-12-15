@@ -17,7 +17,8 @@ nothing runs on detail it does not have.
 
     face   IOD >= FACE_MIN_IOD (30)      identification
     reid   H   >= REID_MIN_H   (96)      "same person as before", not "who"
-    gait   H   >= GAIT_MIN_H   (128) and a full unbroken walking cycle
+    gait   not used: measured, a walk's stride told people apart no better
+           than chance (GaitBackend, tools/measure_gait.py)
 
 A match is never an assertion. The engine produces candidates with scores for a
 human to confirm or reject, records every decision, and takes no action itself.
@@ -484,17 +485,21 @@ class ReIDBackend(Backend):
 
 
 class GaitBackend(Backend):
-    """Gait signature from silhouette dynamics. Experimental — off by default.
+    """Gait signature from how the box's width/height ratio oscillates with
+    the stride. Not used by the live system.
 
-    Measured on this project's footage: only 44% of tracks survive an unbroken
-    walking cycle and the median person is 94 px tall, so silhouettes are coarse.
-    Loose clothing is gait recognition's documented worst case, which matters
-    directly for the prayer-hall deployment this project targets.
+    Measured on CUHK Avenue (tools/measure_gait.py, 83 people walking at 128 px
+    or taller): two stretches of the same person's walk, a second apart, past
+    the same camera, scored 0.945 on average; two different people 0.943. That
+    is a separation of d' 0.05 — none — and 82% of strangers passed the 0.90
+    threshold, as often as the right person did. A method strangers pass as
+    often as the right person corroborates nothing, so IdentityEngine refuses
+    to run it. The class stays so a better descriptor can be measured the same
+    way before anything uses it.
 
-    What is implemented here is a cheap descriptor over silhouette width
-    oscillation — enough to corroborate an identity already established by
-    another method, not to establish one. It is not a substitute for a trained
-    gait network, and it should not be read as one.
+    The box ratio was always a coarse stand-in for a silhouette: the median
+    person on this project's own footage is 94 px tall, and loose clothing —
+    the prayer-hall case — is gait recognition's documented worst case.
     """
 
     name = "gait"
@@ -825,6 +830,7 @@ class IdentityEngine:
     # 81,792 comparisons between different people passed, and every true match
     # from 30 px between the eyes did. The 0.62 it replaced let 0.4% through —
     # tens of strangers an hour on a busy camera.
+    # "gait" is kept for tools/measure_gait.py; the live system does not use it.
     THRESHOLDS = {"face": 0.72, "reid": 0.80, "clothing": 0.93, "gait": 0.90}
 
     # How much a method's score is worth as evidence, shown to the operator
@@ -864,7 +870,11 @@ class IdentityEngine:
     # clothing on one scale before adding them. Fused scores are in units of
     # "standard deviations above a typical stranger", not similarities.
     FUSION_NORM = {"clothing_wb": (0.7517, 0.0850), "reid": (0.6736, 0.0735),
-                   "clothing": (0.7858, 0.0787)}
+                   "clothing": (0.7858, 0.0787),
+                   # ChokePoint, 81,792 stranger pairs (tools/measure_faces.py).
+                   # The right person at >= 30 px between the eyes averaged
+                   # 12.5 sd above this, the weakest 7.0; the highest stranger 6.8.
+                   "face": (0.5197, 0.0293)}
     CALIBRATION_SOURCE = ("built-in: 4 real 640x360 clips, 2,634 crops, "
                           "false accepts held to 1% per decision, 2026-10-17")
 
@@ -898,8 +908,12 @@ class IdentityEngine:
                               FaceBackend.install_hint())
         if enable_clothing:
             self.backends["clothing"] = ClothingBackend()
-        if enable_gait:
-            self.backends["gait"] = GaitBackend()
+        if enable_gait and self.log:
+            # Measured, it cannot tell people apart (see GaitBackend), so it
+            # does not run even when asked for.
+            self.log.warning("Identity: gait matching is not available — measured on CUHK "
+                             "Avenue, strangers pass it as often as the right person "
+                             "(IDENTITY.md, 'Gait — measured')")
         # Called with each new Candidate. The engine still takes no action of
         # its own; this is how the application gets told to raise an alert.
         self.on_candidate = on_candidate
@@ -1176,6 +1190,14 @@ class IdentityEngine:
         exist — they carry the same information, and counting both would
         weight clothing twice.
         """
+        # A face, where the burst has one and so does the entry, ranks alone:
+        # it is far stronger evidence than appearance, and averaging it with
+        # clothing would let a matching shirt lift a stranger's face.
+        face, ref = (_mean_unit([s.get("face") for s in sightings]),
+                     _mean_unit(entry.vectors("face")))
+        if face is not None and ref is not None and face.shape == ref.shape:
+            mu, sd = self.fusion_norm.get("face", self.FUSION_NORM["face"])
+            return float((Backend.similarity(face, ref) - mu) / sd), "face"
         live = {k: _mean_unit([s.get(k) for s in sightings])
                 for k in ("clothing", "clothing_wb", "reid")}
         zs, used = [], []
