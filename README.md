@@ -82,11 +82,6 @@ ones. Two worth knowing before you rely on it:
   a harness ([below](#measuring-accuracy)) that needs frames you have counted
   by hand, and none have been.
 
-- **Work in progress (December 2026).** The live-rate tracker
-  ([below](#tracking-at-the-live-rate)) is measured on labelled footage and a
-  marathon clip. It is not yet re-measured on the ten ordinary scenes for
-  false flags.
-
 `AUDIT.md` records a full code review with the defects found, how each was
 measured, and what remains outstanding.
 
@@ -248,37 +243,49 @@ Berlin marathon clip, 1080p, RTX 3050 laptop, identity on. Runners 350 px
 and taller; each drawn box is compared with a full-resolution reference
 detection on the same frame (`tools/measure_box_alignment.py`):
 
-| Drawn | Detection | Picture delay | Box overlap (median IoU) | IoU 0.5 or more | Runners with a box |
-|---|---|---|---|---|---|
-| Before: newest result on the newest frame ¹ | 15 a second | none | 0.36 | 27% | 20% |
-| `CROWD_MASTER_DISPLAY_HOLD=0`: newest boxes carried forward | 18 | none | 0.54 | 58% | 49% |
-| **Held back** (default) | 14 | 0.18 s (95th percentile 0.33) | **0.91** | **97%** | **81%** |
-| Held back, stock ByteTrack | 16 | 0.17 s (0.30) | 0.93 | 96% | 75% |
-| Held back, while recording | 11 | 0.22 s (0.50) | 0.89 | 95% | 78% |
+| Drawn | Runs | Detection a second | Picture delay, median | Box overlap (median IoU) | IoU 0.5 or more | Runners with a box |
+|---|---|---|---|---|---|---|
+| Before: newest result on the newest frame ¹ | 1 | 15 | none | 0.36 | 27% | 20% |
+| `CROWD_MASTER_DISPLAY_HOLD=0`: newest boxes carried forward | 3 | 18-24 | none | 0.54-0.59 | 58-68% | 49-62% |
+| **Held back** (default) | 4 | 14-22 | 0.11-0.30 s | **0.87-0.95** | **92-99%** | **74-91%** |
+| Held back, stock ByteTrack | 3 | 16-22 | 0.11-0.17 s | 0.93-0.95 | 96-98% | 75-89% |
+| Held back, while recording | 4 | 11-23 | 0.11-0.22 s | 0.89-0.95 | 95-99% | 78-90% |
 
 ¹ Measured while recording, with the recording as it was before the change below.
 
-With the stock tracker, the runners without a box were nearly all found by
-the detector (97%) but not yet taken up by the tracker (80%). A new track is shown from its second
-detection, and half of these runners were at the edge of the frame.
+Each range is over the runs listed, on the same laptop. Its speed varied from
+run to run, and boxes follow detection: the low ends come from the slow runs.
+In the run with the longest hold (a median 0.30 s, 95th percentile 0.45 s),
+74% of runners had a box; in the steady runs, 89-91%. Held back or not is
+never close: 0.87 or more against 0.59 or less.
+
+Telling the tracker the skipped frames matters most when detection is slow.
+In the first runs, at 14-16 a second, 81% of runners had a box with it and 75%
+with stock ByteTrack. Those stock runners without a box were nearly all found
+by the detector (97%) but not yet taken up by the tracker (80%): a new track is
+shown from its second detection, and half of them were at the edge of the
+frame. At 22 a second the two trackers were within two points (89-91%).
 
 **Recording** (`CROWD_MASTER_RECORD`) encodes each frame shown once, on a
 low-priority thread. When the session ends, it rewrites the file to the
 source's timing. It used to encode on the display thread, which held the
 recording to the frames the display managed, so at 1080p the file played 1.7
 times too fast. Encoding costs CPU: 16 ms per 1080p frame with OpenCV's MPEG-4
-encoder, the cheapest one available here. On the laptop above, detection fell
-from 14 to 11 a second while recording.
+encoder, the cheapest one available here. In the first runs on the laptop
+above, detection fell from 14 to 11 a second while recording. Repeated when the
+laptop ran the same configuration at 22 a second, recording did not lower it
+(21.9 with, 21.8 without, back to back).
 
 ### Tracking at the live rate
 
-The app detects on as many frames as it keeps up with: 7 to 17 a second on the
-laptop above, of 25 or 30. ByteTrack as ultralytics ships it assumes it sees
-every frame. Each update moves every track on by one frame, so a runner
-detected every third frame was predicted a third of the way, missed, and given
-a new id. A new track is confirmed only if its next detection overlaps its
-first, and with frames skipped a sprinter's does not, so a runner first seen
-mid-stride was never tracked at all.
+The app detects on as many frames as it keeps up with, of 25 or 30: on the
+laptop above, 14 to 24 a second on the marathon clip and about 7.6 on a 720p
+street, both with identity on (BEHAVIOUR.md). ByteTrack as ultralytics ships
+it assumes it sees every frame. Each update moves every track on by one frame,
+so a runner detected every third frame was predicted a third of the way,
+missed, and given a new id. A new track is confirmed only if its next
+detection overlaps its first, and with frames skipped a sprinter's does not,
+so a runner first seen mid-stride was never tracked at all.
 
 `gap_tracker.py` (`trackers/bytetrack-gaps.yaml`, the default) tells the
 tracker how many frames passed since its last update. Every track is moved on
@@ -297,11 +304,17 @@ app examines:
 | **gaps told, 10** | **4** | **6** | **0** |
 | either, every frame | 5 | 6 | 0 |
 
-On the marathon clip, 45% of a near runner's steps from one detection to the
-next ended its track; with the skipped frames predicted, 19-22%. Gate counting
-passes unchanged. The Ultralytics Tracker (2026) was tried too: 4 falls of 8
-at every rate, and false running flags. `CROWD_MASTER_TRACKER=bytetrack.yaml`
-gives the stock tracker back.
+On the ten ordinary scenes (606 s, BEHAVIOUR.md) it raised the same false
+running flags as tracking every frame: a cyclist printed on a moving bus, and
+two walkers in the dense Shibuya crowd. Stock ByteTrack raised only the
+Shibuya two. It loses the bus the way it loses a runner.
+
+On the marathon clip, 45-48% of a near runner's steps from one detection to
+the next ended its track with stock ByteTrack; 19-22% with the skipped frames
+only predicted, and 17-24% with the gaps told, the default (two runs each).
+Gate counting passes unchanged. The Ultralytics Tracker (2026) was tried too:
+4 falls of 8 at every rate, and false running flags.
+`CROWD_MASTER_TRACKER=bytetrack.yaml` gives the stock tracker back.
 
 ### Startup time
 

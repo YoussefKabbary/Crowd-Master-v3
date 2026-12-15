@@ -114,6 +114,24 @@ left:
 No other flag fired. Nobody fell, and no tracker id lived 60 s in any clip, so
 loitering could not be tested on this footage either.
 
+**Again at the live rate, with the tracker told the skipped frames** (the
+default since December 2026; README, *Tracking at the live rate*). The ten
+scenes were run through the app itself, which detects on the frames it keeps up
+with. The default tracker raised the same false flags as tracking every frame,
+and no new kind: the bus advertisement and the two Shibuya walkers. Stock
+ByteTrack raised only the Shibuya two. It loses the cyclist on the fast bus the
+way it loses a real runner. In the first run the stock tracker happened to run
+at about half the rate on the 720p Glasgow clip and on Shibuya, so the two bus
+clips (1080p and 720p) and Shibuya were run again, the two trackers alternating
+clip by clip:
+
+| run | default tracker | stock ByteTrack |
+|---|---|---|
+| all ten scenes, 606 s | 3: the bus at 720p, the two Shibuya walkers | 2: the Shibuya walkers |
+| the bus and Shibuya clips again | 4: the bus at 1080p and at 720p, the two Shibuya walkers | 2: the Shibuya walkers |
+
+No fall or loitering flag fired with either tracker.
+
 ---
 
 ## Measured against labelled events
@@ -247,7 +265,10 @@ false-alarm rate on a site has to be measured there (see *Review*).
   took over the runner's history and was flagged as running, in two runs of
   two. The new box must now be at least half as long as the vanished person
   stood tall (`FALL_RELINK_MIN_LENGTH`). UR Fall's fallen man lay 0.85 of his
-  height; the spectator was 0.09.
+  height; the spectator was 0.09. Over the labelled footage, in all six
+  tracker and rate settings, 95 relinks were made with the check off. Every
+  one on a fall clip was 0.6 or more; the check cuts relinks on two
+  daily-activity clips only (0.43 and 0.18), and neither had led to a flag.
 
 - **A fall lost with the track.** A falling body changes shape faster than the
   tracker's motion model allows, and a person on the floor is harder to detect,
