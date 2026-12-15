@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+# As running the script does: its folder first, for frame_sync and gap_tracker.
+sys.path.insert(0, str(ROOT))
 os.environ.setdefault("CROWD_MASTER_DATA_DIR", tempfile.mkdtemp(prefix="cm_unit_"))
 os.environ.setdefault("CROWD_MASTER_DEVICE", "cpu")
 os.environ.setdefault("CROWD_MASTER_HEADLESS", "1")
