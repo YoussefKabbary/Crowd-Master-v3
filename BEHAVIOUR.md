@@ -29,7 +29,7 @@ because positions measured then mean nothing (see *Across ten scenes*).
 
 | flag | fires when | default |
 |---|---|---|
-| `running` | median step speed ≥ 2 body heights/s, held for 0.6 s, person ≥ 48 px tall | on |
+| `running` | median step speed ≥ 2 body heights/s, held for 0.6 s, person ≥ 48 px tall and seen at least 4 times in those 0.6 s | on |
 | `fall` | an upright box (height/width ≥ 1.6) turns wide (≤ 0.9) and stays still for 1.5 s | on |
 | `loitering` | one tracked person stays within 1.5 body heights for 60 s | on |
 | `counter_flow` | moving ≥ 120° against a zone's declared direction for 1 s | **silent until a zone is declared one-way** |
@@ -135,7 +135,7 @@ and tracker, over three public datasets in which the events are labelled —
 
 | flag | labelled events | caught | caught, of those it can see | median delay | flags on something else |
 |---|---|---|---|---|---|
-| running | 18 | 5 | **5 of 12** | 0.6 s | **1** in 41.9 min |
+| running | 18 | 5 | **5 of 12** | 0.7 s | **0** in 41.9 min |
 | fall | 34 | 6 | **6 of 8** | 3.4 s | **0** in 41.9 min |
 | loitering | 0 | — | — | — | 1 in 41.9 min |
 
@@ -163,15 +163,18 @@ caught, 3.4 s after the fall began at the median: the fall itself, then the
   the box is barely wider than tall, height/width 0.9–1.1, around the 0.9 the
   rule needs. Accepting 1.1 would also accept someone crouching.
 
-**False alarms.** One running flag in 42 minutes: someone coming out from
-behind a pillar at a fast pace, blurred in the frames — borderline by eye, and
-not labelled by the dataset. One loitering flag: a man who stood in one spot at
+**False alarms.** No running flag on anything else in 42 minutes. The rule
+used to raise one: someone coming out from behind a pillar at a fast pace,
+blurred and seen in scattered frames. It no longer does, since the person must
+be found in at least half the frames of the window (see *At the rate the live
+app runs*). One loitering flag: a man who stood in one spot at
 the edge of an Avenue training clip for the whole minute, which is what the rule
 describes. No labelled loitering exists in these datasets, so how much it
 catches is not measured.
 
 **Why the running threshold stays at 2.0.** The same tracks, replayed at lower
-thresholds:
+thresholds (measured with the earlier rule, which needed five sightings in the
+window and raised the pillar flag above):
 
 | running threshold | runners caught, of the 12 it can see | flags on something else, 41.9 min |
 |---|---|---|
@@ -184,6 +187,37 @@ of them on UR Fall clips: at the end of a fall, or on the floor just after it.
 Speed alone cannot separate a jog from a brisk walk or a fall — the fastest
 ordinary walker on the promenade measured 1.49. Catching joggers needs another
 cue, such as the legs from the pose model, and that is not built.
+
+**At the rate the live app runs.** The figures above examine every frame of
+the footage. The live app examines as many frames as it keeps up with. On this
+laptop that is about 7.6 a second on a 720p street with identity on, 6–10 on a
+1080p street with identity off, and 2.7 with it on. The same tracks, replayed
+at the live rates (`--rate`):
+
+| frames examined a second | runners caught, of the 12 it can see | false running flags, 41.9 min | falls caught, of 8 | false falls |
+|---|---|---|---|---|
+| every frame (25–30) | 5 | 0 | 6 | 0 |
+| 10 | 5 | 1 | 6 | 0 |
+| 7 | 5 | 0 | 6 | 0 |
+
+The flag at 10 a second is at exactly the threshold, 2.0 body heights/s, on
+an Avenue test clip where no running is labelled.
+
+Running used to need five sightings inside its 0.6 s window. At 7 frames a
+second that is every frame examined, so one missed detection silenced the rule,
+and it caught 3 of the 12. It now needs four sightings, which still gives three
+steps, so one tracker jump cannot carry the median. It also needs the person in
+at least half the frames examined over the window. That keeps out tracks seen
+in only a few scattered frames, which at full rate raised a false flag.
+
+Measuring speed over a fixed 0.15 s instead of frame to frame was also tried,
+to make speed independent of the rate. On these tracks it was worse: 6 caught
+and 4 false flags at full rate, 3 caught at 7 a second.
+
+Below 5 frames a second running cannot fire at all, and below 2 falls cannot.
+The monitor measures its own rate. When the rate is too low it says so in the
+log and on screen ("Too slow for: running"): a rule that cannot fire is blind,
+not quiet.
 
 This footage is not the target site. The figures say what the rules do; the
 false-alarm rate on a site has to be measured there (see *Review*).
@@ -262,19 +296,23 @@ bound on the review load an operator would carry.
 ```bash
 venv\Scripts\python.exe tools\measure_behaviour_truth.py --caviar DIR --urfd DIR --avenue DIR --cache tracks
 venv\Scripts\python.exe tools\measure_behaviour_truth.py --caviar DIR --urfd DIR --avenue DIR --cache tracks --run-speed 1.5
+venv\Scripts\python.exe tools\measure_behaviour_truth.py --caviar DIR --urfd DIR --avenue DIR --cache tracks --rate 7
 ```
 
 Catches and false alarms against the labelled datasets above (where to get
 them is in the tool's header). The first run keeps the detector's tracks in
 `tracks/`; later runs replay them on the CPU in minutes, which is how a
-different threshold is tried.
+different threshold is tried. `--rate` examines only that many frames a
+second, as the live app does.
 
 ```bash
 venv\Scripts\python.exe tests\test_behaviour.py
 ```
 
-32 checks: each flag fires on what it describes and stays quiet on ordinary
+41 checks: each flag fires on what it describes and stays quiet on ordinary
 movement; a panning camera raises nothing; a 25-px person is not judged on
 speed; a fall is still caught when the tracker loses the person mid-fall and
 finds them again lying down, and a standing newcomer does not inherit anyone's
-history; a fallen person's twitching is not running.
+history; a fallen person's twitching is not running; a runner is flagged and a
+walker is not at 25, 8 and 6 frames a second, and a track seen in one frame of four is not judged; a rate too low for a rule is
+reported.

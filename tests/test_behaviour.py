@@ -51,6 +51,20 @@ def kinds(events):
     return sorted({e.kind for e in events})
 
 
+def test_frame_rate_too_low_is_reported():
+    mon = bh.BehaviourMonitor()
+    slow = [[(1, person(100 + 3 * i, 300))] for i in range(16)]
+    for i, people in enumerate(slow):            # 2 frames a second for 8 s
+        mon.update(np.array([b for _, b in people]), np.array([1]), at=i / 2.0)
+    st = mon.stats()
+    check("2 frames a second: running is reported blind, falls are not",  # needs 5 and 2
+          st["blind"] == ["running"], f"rate {st['rate']}, blind {st['blind']}")
+    mon = bh.BehaviourMonitor()
+    run(mon, [[(1, person(100 + i, 300))] for i in range(100)])
+    check("every frame (25 a second): nothing is blind",
+          mon.stats()["blind"] == [], f"{mon.stats()['blind']}")
+
+
 def test_running():
     print("\n1. running")
     mon = bh.BehaviourMonitor(enabled=["running"])
@@ -72,6 +86,27 @@ def test_running():
     jump = [[(1, person(100 if i < 30 else 400, 200))] for i in range(60)]
     check("a single box jump (tracker glitch) is not running",
           not run(mon, jump))
+
+
+def test_running_at_the_live_frame_rate():
+    # The live app examines 6-10 frames a second; the rule was measured on
+    # every frame. The same runner must be flagged at either, and a walker not.
+    rng = np.random.default_rng(7)
+    for fps in (25, 8, 6):
+        for speed, want in ((2.6, True), (1.2, False)):
+            mon, ev = bh.BehaviourMonitor(), []
+            for i in range(int(3 * fps)):
+                b = person(100 + speed * 100 * i / fps + rng.normal(0, 1), 300 + rng.normal(0, 1))
+                ev += mon.update(np.array([b]), np.array([1]), at=i / fps)
+            check(f"{speed} body heights/s at {fps} frames a second: "
+                  f"{'running' if want else 'not running'}", bool(kinds(ev)) == want, kinds(ev))
+    # Seen in 4 of the 15 frames of a window at 25 a second: too scattered to judge.
+    mon, ev = bh.BehaviourMonitor(), []
+    for i in range(75):
+        people = [(1, person(100 + 3.0 * 100 * i / FPS, 300))] if i % 4 == 0 else []
+        boxes = np.array([b for _, b in people], np.float32).reshape(-1, 4)
+        ev += mon.update(boxes, np.array([t for t, _ in people], int), at=i / FPS)
+    check("a track seen in one frame of four at 25 a second is not judged", not ev, kinds(ev))
 
 
 def test_fallen_twitch_is_not_running():
@@ -272,7 +307,9 @@ if __name__ == "__main__":
     print("=" * 68)
     print("BEHAVIOUR FLAGS — fire on what they describe, quiet otherwise")
     print("=" * 68)
+    test_frame_rate_too_low_is_reported()
     test_running()
+    test_running_at_the_live_frame_rate()
     test_fall()
     test_fallen_twitch_is_not_running()
     test_loitering()

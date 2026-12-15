@@ -175,7 +175,8 @@ def caviar_truth(xml_path: Path, fps: float, loiter_sec: float) -> List[TruthEve
 
 
 # ── running the monitor ──────────────────────────────────────────────────────
-def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str = ""):
+def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str = "",
+             rate: float = 0.0):
     cached = (Path(cache) / f"{path.parent.name}-{path.stem}{'-right' if right_half else ''}.tracks.npz"
               if cache else None)
     replay = None
@@ -201,6 +202,11 @@ def run_clip(path: Path, loiter_sec: float, right_half: bool = False, cache: str
         if not ok:
             break
         idx += 1
+        # --rate: examine only as many frames a second as the live app manages.
+        # Tracks still come from every frame, so ids are as stable as they were
+        # at full rate: this isolates what the rules see, not the tracker.
+        if rate and replay is not None and int(idx * rate / fps) == int((idx - 1) * rate / fps) and idx:
+            continue
         if right_half:
             frame = np.ascontiguousarray(frame[:, frame.shape[1] // 2:])
         if replay is not None:
@@ -277,6 +283,8 @@ def main() -> int:
     ap.add_argument("--loiter-sec", type=float, default=bh.BehaviourMonitor.LOITER_SEC)
     ap.add_argument("--out", default="")
     ap.add_argument("--cache", default="", help="keep the tracks here and replay them on later runs")
+    ap.add_argument("--rate", type=float, default=0.0,
+                    help="replaying: examine only this many frames a second, as the live app does")
     ap.add_argument("--run-speed", type=float, default=bh.BehaviourMonitor.RUN_HEIGHTS_PER_SEC,
                     help="the running flag's threshold, body heights per second")
     a = ap.parse_args()
@@ -296,7 +304,7 @@ def main() -> int:
     if a.caviar:
         for mpg in sorted(Path(a.caviar).glob("*.mpg")):
             xml = mpg.with_name(mpg.stem + ".gt.xml")
-            flags, fps, n, st, hts = run_clip(mpg, a.loiter_sec, cache=a.cache)
+            flags, fps, n, st, hts = run_clip(mpg, a.loiter_sec, cache=a.cache, rate=a.rate)
             truth = caviar_truth(xml, fps, a.loiter_sec) if xml.exists() else []
             for t in truth:
                 t.fps = fps
@@ -316,7 +324,7 @@ def main() -> int:
             if len(row) > 2 and row[2].strip() == "1":
                 urfd_lying[row[0]] = urfd_lying.get(row[0], 0) + 1
         for mp4 in sorted(Path(a.urfd).glob("*-cam0.mp4")):
-            flags, fps, n, st, hts = run_clip(mp4, a.loiter_sec, right_half=True, cache=a.cache)
+            flags, fps, n, st, hts = run_clip(mp4, a.loiter_sec, right_half=True, cache=a.cache, rate=a.rate)
             name = mp4.stem
             truth = []
             if name.startswith("fall-"):
@@ -345,7 +353,7 @@ def main() -> int:
         clips = ([(p, "test") for p in sorted((A / "testing_videos").glob("*.avi"))]
                  + [(p, "train") for p in sorted((A / "training_videos").glob("*.avi"))])
         for avi, part in clips:
-            flags, fps, n, st, hts = run_clip(avi, a.loiter_sec, cache=a.cache)
+            flags, fps, n, st, hts = run_clip(avi, a.loiter_sec, cache=a.cache, rate=a.rate)
             name = f"avenue-{part}-{avi.stem}"
             truth, maybe = [], []
             if part == "test":

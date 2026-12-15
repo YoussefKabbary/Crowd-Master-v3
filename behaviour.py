@@ -114,6 +114,15 @@ class BehaviourMonitor:
     TAILGATE_SEC = 1.0
     # bookkeeping
     HISTORY_SEC = 90.0
+
+    # How many frames a second each rule must be shown, or it cannot fire:
+    # running needs four positions inside RUN_WINDOW_SEC (three speeds, so one
+    # tracker jump cannot carry the median), a fall four inside FALL_HOLD_SEC. The measured numbers (BEHAVIOUR.md) examined every frame.
+    # The live app examines fewer: on this laptop, 2.7 a second of a 1080p
+    # street with identity on, 7.5 with it off. Below these rates a rule is not
+    # slow, it is blind, and an operator reading its silence as "nobody ran"
+    # would be wrong. So the monitor measures its own rate and says so.
+    NEEDS_PER_SEC = {"running": 3 / RUN_WINDOW_SEC, "fall": 3 / FALL_HOLD_SEC}
     COOLDOWN_SEC = 20.0              # one event per track and kind in this long
     MAX_QUEUE = 500
 
@@ -140,6 +149,9 @@ class BehaviourMonitor:
         self.camera = CameraMotion()
         self.frames_camera_moving = 0
         self.frames_seen = 0
+        self._times: deque = deque(maxlen=60)   # video time of recent frames
+        self.rate: Optional[float] = None        # frames examined per second
+        self.blind: List[str] = []               # rules this rate cannot fire
 
     def now(self) -> float:
         return self._ext_t if self._ext_t is not None else time.monotonic() - self._t0
@@ -174,6 +186,7 @@ class BehaviourMonitor:
         """
         t = self.now() if at is None else at
         self.frames_seen += 1
+        self._check_rate(t)
         if frame is not None and self.camera.update(frame, boxes, t):
             self.frames_camera_moving += 1
             self._hist.clear()
@@ -258,7 +271,16 @@ class BehaviourMonitor:
 
         if "running" in self.enabled:
             win = [p for p in hist if t - p[0] <= self.RUN_WINDOW_SEC]
-            if len(win) >= 5 and win[-1][0] - win[0][0] >= 0.75 * self.RUN_WINDOW_SEC:
+            # Seen at least four times (three steps, so one tracker jump cannot
+            # carry the median) and in at least half the frames examined over
+            # the window. Five sightings were required when every frame was
+            # examined; at the 7 a second the live app manages, one missed
+            # detection then silenced the rule: 3 of 12 labelled runners
+            # caught instead of 5. The half keeps out tracks seen in a few
+            # scattered frames of many, which at 25 a second raised a false flag.
+            seen = sum(1 for x in self._times if t - x <= self.RUN_WINDOW_SEC)
+            if (len(win) >= max(4, (seen + 1) // 2)
+                    and win[-1][0] - win[0][0] >= 0.75 * self.RUN_WINDOW_SEC):
                 dt = win[-1][0] - win[0][0]
                 hmed = float(np.median([p[4] for p in win]))
                 # In body heights of the person standing: someone who has just
@@ -392,6 +414,33 @@ class BehaviourMonitor:
         turn the jump into a speed. The review queue is kept.
         """
         self._hist.clear()
+        self._times.clear()
+
+    def _check_rate(self, t: float) -> None:
+        """Measure frames examined per second; name the rules it starves."""
+        ts = self._times
+        if ts and t <= ts[-1]:
+            ts.clear()                           # the clock restarted
+        ts.append(t)
+        if len(ts) < 10 or ts[-1] - ts[0] < 3.0:
+            return
+        self.rate = (len(ts) - 1) / (ts[-1] - ts[0])
+        blind = [k for k, need in self.NEEDS_PER_SEC.items()
+                 if k in self.enabled and self.rate < 0.95 * need]
+        if blind != self.blind and self.log:
+            for k in blind:
+                if k not in self.blind:
+                    self.log.warning(
+                        "Behaviour: %.1f frames a second are being examined; %s needs "
+                        "at least %.1f, so it cannot be flagged at this rate. Its "
+                        "silence does not mean it did not happen. Lighten the load "
+                        "(smaller input, identity off) or use a faster machine.",
+                        self.rate, k, self.NEEDS_PER_SEC[k])
+            for k in self.blind:
+                if k not in blind:
+                    self.log.info("Behaviour: %.1f frames a second — enough for %s again",
+                                  self.rate, k)
+        self.blind = blind
 
     def pending(self, limit: int = 50) -> List[BehaviourEvent]:
         """Unreviewed events, strongest and newest first."""
@@ -438,6 +487,8 @@ class BehaviourMonitor:
                 "frames_camera_moving": self.frames_camera_moving,
                 "frames_seen": self.frames_seen,
                 "enabled": sorted(self.enabled),
+                "rate": None if self.rate is None else round(self.rate, 1),
+                "blind": list(self.blind),
             }
 
 

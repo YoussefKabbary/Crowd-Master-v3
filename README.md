@@ -60,8 +60,9 @@ behaviour flags; and the v2.2 speed work. Face matching is measured on public
 footage (ChokePoint: at its threshold no comparison between two different
 people passed in 81,792, and every face from 30 px between the eyes was
 matched); appearance matching on this project's own footage; behaviour flags
-against labelled public datasets (falls: 6 of the 8 a camera could see, and no
-false alarm in 42 minutes). Gait was measured and dropped: it could not tell
+against labelled public datasets (falls: 6 of the 8 a camera could see;
+running: 5 of the 12 runners it could see, every sprint, also at the 7 frames a
+second the live app examines; no false fall or running flag in 42 minutes). Gait was measured and dropped: it could not tell
 people apart. Nothing is calibrated on your camera yet, and nothing is to be
 acted on until it is.
 

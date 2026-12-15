@@ -4060,6 +4060,10 @@ class HudRenderer:
             pending = bstats.get("pending", 0)
             rows = [("To review", str(pending),
                      self.C_WARN if pending else self.C_LABEL)]
+            # A rule this frame rate cannot fire is blind, not quiet: say so
+            # where the operator looks (BehaviourMonitor.NEEDS_PER_SEC).
+            if bstats.get("blind"):
+                rows.append(("Too slow for", ", ".join(bstats["blind"]), self.C_WARN))
             for kind in ("running", "fall", "loitering", "counter_flow",
                          "tailgating", "intrusion"):
                 if counts.get(kind):
