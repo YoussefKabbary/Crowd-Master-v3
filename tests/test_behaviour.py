@@ -74,6 +74,19 @@ def test_running():
           not run(mon, jump))
 
 
+def test_fallen_twitch_is_not_running():
+    # After a fall the box on the floor is short and jittery. Divided by its
+    # own height that read as 2-3 body heights/s on UR Fall footage.
+    mon = bh.BehaviourMonitor(enabled=["running"])
+    rng = np.random.default_rng(3)
+    frames = ([[(1, person(300, 200, h=150))] for _ in range(50)]
+              + [[(1, person(300 + rng.uniform(-5, 5), 260 + rng.uniform(-5, 5), h=55, aspect=0.4))]
+                 for _ in range(40)])
+    ev = run(mon, frames)
+    check("a fallen person twitching on the floor is not running", not ev,
+          ev[0].evidence if ev else "")
+
+
 def test_fall():
     print("\n2. fall")
     mon = bh.BehaviourMonitor(enabled=["fall"])
@@ -89,6 +102,36 @@ def test_fall():
     stoop = [[(1, person(300, 200, aspect=2.5 if (i // 10) % 2 else 1.2))]
              for i in range(150)]
     check("bending down and up again is not a fall", not run(mon, stoop))
+
+    # The tracker loses the person as they fall and finds them again lying
+    # down, under a new id (UR Fall, fall-01). The fall must survive that.
+    mon = bh.BehaviourMonitor(enabled=["fall"])
+    fall_id_switch = ([[(1, person(300, 200, h=150))] for _ in range(75)]
+                      + [[(1, person(300, 215, h=120, aspect=1.4))] for _ in range(5)]
+                      + [[] for _ in range(8)]
+                      + [[(2, person(300, 250, h=50, aspect=0.4))] for _ in range(60)])
+    ev = run(mon, fall_id_switch)
+    check("a fall survives the tracker giving the person a new id",
+          kinds(ev) == ["fall"] and ev[0].track_id == 2, ev[0].evidence if ev else "nothing")
+    # The same, with fall-01's real boxes: he goes down at the bottom edge of
+    # the picture, so his last box is squashed and cut off, and the box he is
+    # found in lying down sits higher than its middle.
+    mon = bh.BehaviourMonitor(enabled=["fall"])
+    descent = [(151, 152, 123, 1.98), (141, 183, 114, 1.67), (138, 195, 90, 1.41), (128, 200, 80, 1.21)]
+    fall_01 = ([[(1, person(180, 108, h=143, aspect=2.6))] for _ in range(50)]
+               + [[(1, person(*p[:2], h=p[2], aspect=p[3]))] for p in descent for _ in range(3)]
+               + [[] for _ in range(7)]
+               + [[(2, person(138, 191, h=98, aspect=0.81))] for _ in range(60)])
+    ev = run(mon, fall_01)
+    check("a fall at the edge of the picture survives a new id",
+          kinds(ev) == ["fall"] and ev[0].track_id == 2, ev[0].evidence if ev else "nothing")
+    # Someone else standing where a person vanished is not handed their history.
+    mon = bh.BehaviourMonitor(enabled=["fall"])
+    swap = ([[(1, person(300, 200, h=150))] for _ in range(75)]
+            + [[(2, person(305, 200, h=150))] for _ in range(60)])
+    run(mon, swap)
+    check("an upright newcomer does not inherit a vanished track",
+          len(mon._hist[2]) == 60, f"{len(mon._hist[2])} points")
 
 
 def test_loitering():
@@ -231,6 +274,7 @@ if __name__ == "__main__":
     print("=" * 68)
     test_running()
     test_fall()
+    test_fallen_twitch_is_not_running()
     test_loitering()
     test_counter_flow()
     test_tailgating()

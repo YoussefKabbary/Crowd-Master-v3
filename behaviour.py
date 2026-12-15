@@ -96,6 +96,13 @@ class BehaviourMonitor:
     FALL_DOWN_ASPECT = 0.9           # h / w after: wider than tall
     FALL_HOLD_SEC = 1.5              # and stays that way
     FALL_STILL_HEIGHTS_PER_SEC = 0.3
+    # A fall is when trackers lose people: the box changes shape faster than
+    # the tracker's motion model allows, and a person on the floor is hard to
+    # detect at all. On UR Fall footage a man lost as he fell came back lying
+    # down under a new track id, with no upright history for the fall rule to
+    # compare against. A new track that appears low and wide where another
+    # vanished moments before takes over its history.
+    FALL_RELINK_SEC = 1.5
     # loitering
     LOITER_SEC = 60.0
     LOITER_RADIUS_HEIGHTS = 1.5
@@ -174,6 +181,7 @@ class BehaviourMonitor:
         new: List[BehaviourEvent] = []
         live = set()
         if track_ids is not None:
+            current = {int(i) for i in track_ids}
             for box, tid in zip(boxes, track_ids):
                 tid = int(tid)
                 if tid < 0:
@@ -183,6 +191,8 @@ class BehaviourMonitor:
                 h, w = y2 - y1, x2 - x1
                 if h < 8 or w < 4:
                     continue
+                if tid not in self._hist and "fall" in self.enabled:
+                    self._relink(tid, (x1, y1, x2, y2), t, current)
                 cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
                 zone = zone_of(box) if zone_of else ""
                 hist = self._hist[tid]
@@ -203,6 +213,36 @@ class BehaviourMonitor:
             self._record(ev)
         return new
 
+    def _relink(self, tid: int, box, t: float, current) -> None:
+        """Give a new track the history of one that just vanished, if the new
+        box is what that person would look like having fallen where they stood:
+        lying down, on the spot where they were last seen upright."""
+        x1, y1, x2, y2 = box
+        h, w = y2 - y1, x2 - x1
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        best, best_t = None, -1e9
+        for old, hist in self._hist.items():
+            if old in current or not hist:
+                continue
+            ot = hist[-1][0]
+            if t - ot > self.FALL_RELINK_SEC:
+                continue
+            if h / max(w, 1.0) > 1.2:
+                continue                       # not lying: someone else, or occlusion
+            # How they stood in the second before they were lost. Not the last
+            # box: that one is often mid-fall, squashed, and cut off by the
+            # edge of the picture (UR Fall fall-01: 2.6, 2.0, 1.4, 1.2, gone),
+            # and measuring from it missed his lying box by a pixel.
+            stood = [p for p in hist if ot - p[0] <= 1.0
+                     and p[4] / max(p[3], 1.0) >= self.FALL_UPRIGHT_ASPECT]
+            # the new box lies where they stood, from the waist down
+            if ot > best_t and any(abs(cx - p[1]) <= 0.5 * p[3] + 0.5 * w
+                                   and p[2] - 0.1 * p[4] <= cy <= p[2] + 0.6 * p[4]
+                                   for p in stood):
+                best, best_t = old, ot
+        if best is not None:
+            self._hist[tid] = self._hist.pop(best)
+
     # ── detectors ────────────────────────────────────────────
     def _check_track(self, tid, hist, t, frame_id, box, zone, clock):
         def emit(kind, severity, evidence):
@@ -221,12 +261,18 @@ class BehaviourMonitor:
             if len(win) >= 5 and win[-1][0] - win[0][0] >= 0.75 * self.RUN_WINDOW_SEC:
                 dt = win[-1][0] - win[0][0]
                 hmed = float(np.median([p[4] for p in win]))
+                # In body heights of the person standing: someone who has just
+                # fallen is not a smaller person, and dividing the twitches of a
+                # box on the floor by its lying height read as running — three
+                # times on UR Fall footage, every time after the fall.
+                hstand = max(p[4] for p in hist if t - p[0] <= 2.0)
+                hnorm = max(hmed, 0.7 * hstand)
                 # Median of step speeds, not end-to-end distance: a tracker
                 # that hands an id to someone else makes the box jump once,
                 # and an end-to-end measure reads that one jump as a sprint.
                 steps = [math.hypot(b[1] - a[1], b[2] - a[2]) / max(b[0] - a[0], 1e-3)
                          for a, b in zip(win, win[1:])]
-                speed = float(np.median(steps)) / max(hmed, 1.0)
+                speed = float(np.median(steps)) / max(hnorm, 1.0)
                 if speed >= self.RUN_HEIGHTS_PER_SEC and hmed >= self.SPEED_MIN_HEIGHT_PX:
                     e = emit("running", speed / (2 * self.RUN_HEIGHTS_PER_SEC),
                              f"{speed:.1f} body heights/s over {dt:.1f} s")

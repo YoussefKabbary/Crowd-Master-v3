@@ -103,9 +103,10 @@ left:
 
 - **The bus advertisement**, twice — the same moment at 1080p and at 720p. It is
   a picture of a cyclist on a moving bus. It is deliberately not filtered. The
-  only filter in reach is "running people have upright boxes", and with no
-  footage of real runners to check it on, it could just as well silence real
-  runners. A false alarm in a review queue costs less than a missed one.
+  only filter in reach is "running people have upright boxes", and a rule that
+  silences flags by shape would also silence a runner whose box is cut by a
+  pillar or a crowd. A false alarm in a review queue costs less than a missed
+  one.
 - **Two walkers in the Shibuya crowd**, one under an umbrella, at 2.0 and
   2.8 body heights/s. That is two in 58 s of a very dense crossing, about 120
   an hour. **In crowds that dense, expect false "running" flags at that rate.**
@@ -115,8 +116,100 @@ loitering could not be tested on this footage either.
 
 ---
 
-## Two bugs the tests and the footage found
+## Measured against labelled events
 
+Ordinary footage can only count false alarms: nothing happens in it.
+`tools/measure_behaviour_truth.py` runs the monitor, with the app's detector
+and tracker, over three public datasets in which the events are labelled —
+41.9 minutes in all:
+
+- **CUHK Avenue** (a campus walkway, 640×360): 21 test clips with their unusual
+  events boxed frame by frame. The boxes only say "abnormal"; which events are
+  people running was judged by eye — 12 of them. The 16 training clips hold
+  ordinary walking, and any flag on them counts as false.
+- **UR Fall Detection** (a side camera in a room, 320×240): 30 falls, and 40
+  clips of ordinary activity — sitting down, crouching, lying down on a bed.
+- **CAVIAR** (a lobby filmed from above, 384×288): people walking, meeting,
+  fighting and running off, falling down; every person boxed and labelled by
+  hand.
+
+| flag | labelled events | caught | caught, of those it can see | median delay | flags on something else |
+|---|---|---|---|---|---|
+| running | 18 | 5 | **5 of 12** | 0.6 s | **1** in 41.9 min |
+| fall | 34 | 6 | **6 of 8** | 3.4 s | **0** in 41.9 min |
+| loitering | 0 | — | — | — | 1 in 41.9 min |
+
+*Can see* means the event is within the rule's reach at all: a runner at least
+48 px tall; a faller who was upright before (height/width ≥ 1.6) and lies on
+the floor for the 1.5 s the rule waits before the clip ends.
+
+**Running.** The five caught were sprints, 2.2–2.8 body heights/s at their
+fastest. Of the seven missed, six peaked at 1.3–1.75 body heights/s, under the
+2.0 the rule needs, and the tracker split the seventh into two pieces, 12 and
+7 frames long, too short to measure. The six runners in CAVIAR are 17–30 px
+tall, below what any speed rule can judge.
+
+**Falls.** The UR Fall clips end soon after the fall: in 22 of the 30 the
+person is on the floor for less than 1.5 s before the footage stops, so they
+cannot be caught by design. The CAVIAR lobby is filmed from above, where a
+standing person is barely taller than wide (height/width 0.8–1.5), so the rule
+cannot tell standing from lying there. Of the eight within reach, six were
+caught, 3.4 s after the fall began at the median: the fall itself, then the
+1.5 s hold. The two missed, from the tracker's own boxes:
+
+- **fall-19** — never found on the floor at all. A person lying down is what
+  detectors trained on everyday photos see least.
+- **fall-20** — found on the floor, but lying along the camera's line of sight:
+  the box is barely wider than tall, height/width 0.9–1.1, around the 0.9 the
+  rule needs. Accepting 1.1 would also accept someone crouching.
+
+**False alarms.** One running flag in 42 minutes: someone coming out from
+behind a pillar at a fast pace, blurred in the frames — borderline by eye, and
+not labelled by the dataset. One loitering flag: a man who stood in one spot at
+the edge of an Avenue training clip for the whole minute, which is what the rule
+describes. No labelled loitering exists in these datasets, so how much it
+catches is not measured.
+
+**Why the running threshold stays at 2.0.** The same tracks, replayed at lower
+thresholds:
+
+| running threshold | runners caught, of the 12 it can see | flags on something else, 41.9 min |
+|---|---|---|
+| **2.0** (shipped) | 5 | 1 |
+| 1.7 | 6 | 3 |
+| 1.5 | 9 | 9 |
+
+At 1.5 it catches four more runners and raises eight more false alarms, four
+of them on UR Fall clips: at the end of a fall, or on the floor just after it.
+Speed alone cannot separate a jog from a brisk walk or a fall — the fastest
+ordinary walker on the promenade measured 1.49. Catching joggers needs another
+cue, such as the legs from the pose model, and that is not built.
+
+This footage is not the target site. The figures say what the rules do; the
+false-alarm rate on a site has to be measured there (see *Review*).
+
+---
+
+## Bugs the tests and the footage found
+
+- **A fall lost with the track.** A falling body changes shape faster than the
+  tracker's motion model allows, and a person on the floor is harder to detect,
+  so trackers lose people exactly as they fall. On UR Fall footage (fall-01)
+  the man came back lying down under a new id, with no upright history for the
+  rule to compare against, and the fall went unflagged. A new track that
+  appears lying (height/width ≤ 1.2) where an upright one vanished in the last
+  1.5 s now takes over its history. A newcomer who is standing, or merely
+  shorter because something hides their legs, does not. The first version
+  measured "where they stood" from the last box before the loss, which is
+  mid-fall: squashed, and on fall-01 cut off by the bottom of the picture. It
+  missed his lying box by one pixel. It now measures from his upright boxes in
+  the second before, and fall-01 is caught.
+- **A fallen person read as running.** Speed is divided by body height, and on
+  the floor the box is short and jittery: its twitches, divided by the lying
+  height, came to 2–3 body heights/s. Three of the 30 UR Fall clips raised
+  "running" just after the fall. Speed is now divided by the person's standing
+  height over the last 2 s (at least 70% of it). Those three flags are gone. A
+  runner crossing the view keeps their height, and is judged as before.
 - **A single box jump read as a sprint.** The first version measured speed from
   the first point of the window to the last. When the tracker hands an id to
   someone else, the box jumps once, and that one jump looked like running. It
@@ -158,7 +251,7 @@ record them.
 ## Measuring
 
 ```bash
-..\crowd-master-v2\venv\Scripts\python.exe tools\measure_behaviour.py clip1.mp4 clip2.mp4 --out flags.jpg
+venv\Scripts\python.exe tools\measure_behaviour.py clip1.mp4 clip2.mp4 --out flags.jpg
 ```
 
 Prints flags per hour of footage by type and how long tracker ids survive, and
@@ -167,9 +260,21 @@ is either a false alarm or harmless behaviour, so flags per hour is the upper
 bound on the review load an operator would carry.
 
 ```bash
-..\crowd-master-v2\venv\Scripts\python.exe tests\test_behaviour.py
+venv\Scripts\python.exe tools\measure_behaviour_truth.py --caviar DIR --urfd DIR --avenue DIR --cache tracks
+venv\Scripts\python.exe tools\measure_behaviour_truth.py --caviar DIR --urfd DIR --avenue DIR --cache tracks --run-speed 1.5
 ```
 
-28 checks: each flag fires on what it describes and stays quiet on ordinary
+Catches and false alarms against the labelled datasets above (where to get
+them is in the tool's header). The first run keeps the detector's tracks in
+`tracks/`; later runs replay them on the CPU in minutes, which is how a
+different threshold is tried.
+
+```bash
+venv\Scripts\python.exe tests\test_behaviour.py
+```
+
+32 checks: each flag fires on what it describes and stays quiet on ordinary
 movement; a panning camera raises nothing; a 25-px person is not judged on
-speed.
+speed; a fall is still caught when the tracker loses the person mid-fall and
+finds them again lying down, and a standing newcomer does not inherit anyone's
+history; a fallen person's twitching is not running.
