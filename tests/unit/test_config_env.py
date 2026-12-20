@@ -1,4 +1,4 @@
-"""Site settings read from the environment: zones."""
+"""Site settings read from the environment: zones, the crowd threshold."""
 import pytest
 
 
@@ -29,3 +29,19 @@ def test_empty_object_means_no_zones(cm):
 def test_malformed_zones_stop_with_a_message(cm, raw):
     with pytest.raises(ValueError, match="CROWD_MASTER_ZONES"):
         cm._zones_from_env(raw, {})
+
+
+def test_crowd_threshold_default_when_unset(cm):
+    assert cm._crowd_threshold_from_env("", 15) == 15
+    assert cm._crowd_threshold_from_env("  ", 15) == 15
+
+
+def test_crowd_threshold_from_env(cm):
+    assert cm._crowd_threshold_from_env("60", 15) == 60
+    assert cm._crowd_threshold_from_env(" 1 ", 15) == 1
+
+
+@pytest.mark.parametrize("raw", ["many", "12.5", "0", "-3"])
+def test_malformed_crowd_threshold_stops_with_a_message(cm, raw):
+    with pytest.raises(ValueError, match="CROWD_MASTER_CROWD_THRESHOLD"):
+        cm._crowd_threshold_from_env(raw, 15)

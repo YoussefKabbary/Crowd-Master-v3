@@ -120,13 +120,20 @@ a video or pick a camera.
 | `T` | test-time augmentation | `W A D` + arrows | pan |
 | `O` | detection on/off | `.` / `,` | seek ±5 s |
 | `K` | controls overlay | `E` | export CNN to ONNX |
-| `Ctrl+R` | trigger retrain | | |
+| `Ctrl+R` | trigger retrain | `J` | write the journey report now |
+| `Y` / `U` | confirm / reject the watchlist candidate on screen | `L` | hide its banner, undecided |
 
 Gates are saved to `DATA/gates.json` and reloaded automatically.
 
+`Y` and `U` are not recorded until `CROWD_MASTER_OPERATOR` holds the reviewer's
+name: every decision in the audit log has one. Adding someone to the watchlist
+is in [IDENTITY.md](IDENTITY.md#3-using-it).
+
 ## Configuration
 
-Everything is overridable by environment variable — no code edits needed.
+Everything is overridable by environment variable — no code edits needed. The
+watchlist's settings are listed in [IDENTITY.md](IDENTITY.md#settings), the
+behaviour flags' in [BEHAVIOUR.md](BEHAVIOUR.md).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -162,6 +169,7 @@ Everything is overridable by environment variable — no code edits needed.
 | `CROWD_MASTER_RECORD` | — | also save what the operator sees (boxes, HUD, alert banner) to this video file, at the source's timing; costs CPU (see "Boxes on the frame they were found on") |
 | `CROWD_MASTER_DISPLAY_HOLD` | `0.6` | most seconds the picture is held back so boxes sit on the frame they were found on; `0` = no hold |
 | `CROWD_MASTER_ZONES` | one prayer hall's | JSON `{"name": [x1, y1, x2, y2]}` in frame fractions; `{}` for none (see "Zones") |
+| `CROWD_MASTER_CROWD_THRESHOLD` | `15` | people in view that count as crowded: boxes are green below half of it, orange below it, red from it, and the panel says CROWDED; the hour-of-day factors lower it. One prayer hall's value: a busy street holds that many on an ordinary afternoon, so set it per camera. Detection does not change with it |
 | `CROWD_MASTER_API_HOST` | `127.0.0.1` | see "API" below |
 | `CROWD_MASTER_API_PORT` | `5055` | |
 | `CROWD_MASTER_API_KEY` | — | required to bind off-loopback |

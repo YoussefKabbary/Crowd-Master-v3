@@ -8,7 +8,7 @@ if not exist "venv\Scripts\python.exe" (
     echo.
     echo Create it with:
     echo     python -m venv venv
-    echo     venv\Scripts\python.exe -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu130
+    echo     venv\Scripts\python.exe -m pip install torch==2.15.0 torchvision==0.29.2 --index-url https://download.pytorch.org/whl/cu132
     echo     venv\Scripts\python.exe -m pip install -r requirements.txt
     pause
     exit /b 1

@@ -253,6 +253,25 @@ def _zones_from_env(raw: str, default: dict) -> dict:
     return zones
 
 
+def _crowd_threshold_from_env(raw: str, default: int) -> int:
+    """People in view that count as crowded, from CROWD_MASTER_CROWD_THRESHOLD.
+
+    The built-in value suits one prayer hall's camera; a busy street holds
+    that many people on an ordinary afternoon, and every box would be drawn in
+    the crowded colour. A malformed value stops the program with a message.
+    """
+    if not raw.strip():
+        return default
+    try:
+        n = int(raw)
+    except ValueError:
+        raise ValueError(f"CROWD_MASTER_CROWD_THRESHOLD must be a whole number of "
+                         f"people, got {raw!r}") from None
+    if n < 1:
+        raise ValueError(f"CROWD_MASTER_CROWD_THRESHOLD must be at least 1, got {n}")
+    return n
+
+
 class Config:
     # ── Paths - Cross-Platform with Environment Variables ──────
     # Set VIDEO_PATH environment variable or put test_video.mp4 in same folder
@@ -335,7 +354,10 @@ class Config:
     BODY_IOU       = 0.45
     HEAD_CONF_BASE = 0.20
     HEAD_IOU       = 0.35
-    CROWD_THRESHOLD = 15
+    # Below half of it boxes are green, below it orange, from it red (and the
+    # panel says CROWDED); the hour-of-day factors in AdaptiveThreshold lower it.
+    CROWD_THRESHOLD = _crowd_threshold_from_env(
+        os.getenv("CROWD_MASTER_CROWD_THRESHOLD", ""), 15)
 
     # ── Sliced inference ────────────────────────────────────────
     # ★ FIX: slicing used to REPLACE the tracked detection pass, which silently
@@ -4655,9 +4677,11 @@ def draw_controls_overlay(frame: np.ndarray, cfg: Config, player, gate_mgr: Gate
     f_dot   = _HUD._font("r", px(11))
 
     left = [("Q", "quit"), ("P", "pause"), ("S", "snapshot"), ("+/-", "speed"),
-            ("[ ]", "zoom"), ("WAD", "pan"), ("R", "reset view")]
+            ("[ ]", "zoom"), ("WAD", "pan"), ("R", "reset view"),
+            ("Y", "confirm alert"), ("U", "reject alert")]
     right = [("B", "boxes"), ("H", "heads"), ("N", "stats"), ("Z", "zones"),
-             ("M", "heatmap"), ("G", "gate draw"), ("O", "detection")]
+             ("M", "heatmap"), ("G", "gate draw"), ("O", "detection"),
+             ("L", "hide alert"), ("J", "journeys")]
     flags = [("Box", show_boxes), ("Head", show_heads), ("Stat", show_stats),
              ("Zone", show_zones), ("Heat", show_heatmap), ("Enh", enhance_mode)]
 
@@ -5236,7 +5260,7 @@ def run(cfg: Config):
                        if max_frames else "stop with Ctrl+C."))
     if display_enabled:
         cv2.namedWindow(WIN_NAME, cv2.WINDOW_NORMAL)
-    else:
+    elif not getattr(cfg, "HEADLESS", False):      # asked for headless: nothing is wrong
         logger.warning(
             "OpenCV HighGUI unavailable — running in headless mode (no video window). "
             "To get the video window: pip uninstall -y opencv-python-headless opencv-python && pip install opencv-python"
