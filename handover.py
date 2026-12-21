@@ -1234,6 +1234,13 @@ class HandOverView:
             self._card(frame, ho, *shown, s)
         return shown
 
+    @staticmethod
+    def _have(ho: HandOver, name: str) -> bool:
+        """Whether a picture can be shown yet. This camera's own pictures are
+        written to the shared folder a moment after the notice is taken in, so
+        a panel drawn in between must be drawn again once it can be read."""
+        return ho.picture(name) is not None
+
     def _thumb(self, ho: HandOver, name: str, w: int, h: int):
         """A picture fitted into w x h, kept in proportion."""
         import cv2
@@ -1258,7 +1265,7 @@ class HandOverView:
         for c in top:
             t, cam, sure, _, left = c.places()[-1]
             say.append((f"{cam}{'' if sure else ' ?'}", c.kinds[0].replace("_", " "), ago(now - t), left))
-        key = (px(1), len(cases), tuple((c.id, c.picture) for c in top), tuple(say))
+        key = (px(1), len(cases), tuple((c.id, c.picture, self._have(ho, c.picture)) for c in top), tuple(say))
 
         def make():
             tw, th, gap = px(112), px(96), px(10)
@@ -1287,7 +1294,8 @@ class HandOverView:
         what = ", ".join(k.replace("_", " ") for k in c.kinds)
         if c.label:
             what += f" - {c.label}"
-        key = (px(1), c.id, sg.id, c.picture, sg.picture, round(sg.score, 1), what)
+        key = (px(1), c.id, sg.id, c.picture, sg.picture, self._have(ho, c.picture), self._have(ho, sg.picture),
+               round(sg.score, 1), what)
 
         def make():
             W, tw, th = px(400), px(184), px(196)

@@ -155,3 +155,31 @@ def test_vectors_survive_the_folder():
     v["reid"] /= np.linalg.norm(v["reid"])
     back = ho.unpack(json.loads(json.dumps(ho.pack(v))))
     assert abs(float(back["reid"] @ v["reid"]) - 1.0) < 1e-3
+
+
+def test_a_card_drawn_before_its_picture_is_on_disk_is_drawn_again(tmp_path):
+    """This camera's pictures reach the shared folder a moment after the card
+    can be shown. A card drawn in between kept an empty picture for good."""
+    from PIL import ImageFont
+    a = camera(tmp_path, "gate", who=[3, 1, 2], start=1_000_000.0, to=["hall"])
+    frames(a, 3, 2.0)
+    a.flag("intrusion", track=1, evidence="feet in Store room for 0.8 s")
+    frames(a, 3, 3.0, t0=2.0)
+    a.stop()
+    b = camera(tmp_path, "hall", who=[5, 6, 3, 7, 8], start=1_000_020.0)
+    frames(b, 5, 3.0)
+    c, s = b.card()
+    here = b.board.folder / s.picture
+    assert s.picture and here.exists()
+    kept = here.read_bytes()
+    here.unlink()                                  # as it is before the writer gets to it
+    b._pictures.clear()
+
+    view = ho.HandOverView(lambda weight, size: ImageFont.load_default())
+    frame = np.zeros((720, 1280, 3), np.uint8)
+    view.draw(frame, b)
+    empty = view._cache["card"][1].copy()
+    here.write_bytes(kept)
+    view.draw(frame, b)
+    assert not np.array_equal(view._cache["card"][1], empty)
+    b.stop()

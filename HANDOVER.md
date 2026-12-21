@@ -168,8 +168,13 @@ of the detection pass.
 **What this does not show.** 25 people is a small crowd: in a busier place a
 flagged person has more look-alikes, and more wrong suggestions come with them.
 Different clothes defeat it: the numbers describe what somebody wears. Uniforms
-do too. Nothing here was measured on your cameras; the answers your operators
-give are the measurement there (`handover.csv`).
+do too. When the tracker swaps two people who cross, what is gathered about
+one runs on under the other: on a busy street, a card's picture of the
+look-alike was later replaced by a clearer one of the woman who had walked in
+front of him. The card says "look-alike", and the operator answers from the
+pictures, but a picture can change under them. Nothing here was measured on
+your cameras; the answers your operators give are the measurement there
+(`handover.csv`).
 
 ---
 
