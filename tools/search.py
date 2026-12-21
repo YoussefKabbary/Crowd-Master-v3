@@ -145,7 +145,8 @@ def main() -> int:
                     help="use ReID even on a CPU-only install (slow, better)")
     a = ap.parse_args()
 
-    data = Path(a.data_dir or os.getenv("CROWD_MASTER_DATA_DIR", ROOT / "DATA"))
+    data = Path(a.data_dir or os.getenv("CROWD_MASTER_SITE", "").strip()
+                or os.getenv("CROWD_MASTER_DATA_DIR", ROOT / "DATA"))
     eng = idm.IdentityEngine(str(data), device="cuda", enable_face=True,
                              enable_reid=True, force_reid=a.reid)
     entry = eng.watchlist.get(a.id)

@@ -49,8 +49,12 @@ REF_DIR = "watchlist_refs"
 
 
 def _data_dir(explicit: str = "") -> Path:
+    """Where the watchlist is: --data-dir, else the site folder the cameras
+    share (CROWD_MASTER_SITE), else CROWD_MASTER_DATA_DIR, else DATA."""
     if explicit:
         return Path(explicit)
+    if os.getenv("CROWD_MASTER_SITE", "").strip():
+        return Path(os.getenv("CROWD_MASTER_SITE").strip())
     return Path(os.getenv("CROWD_MASTER_DATA_DIR", ROOT / "DATA"))
 
 

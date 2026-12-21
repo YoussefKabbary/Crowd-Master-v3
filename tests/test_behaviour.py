@@ -240,8 +240,9 @@ def test_tailgating():
 
 def test_intrusion():
     print("\n6. intrusion")
+    import zones
     zone = lambda b: "Store room"
-    frames = [[(1, person(300, 200))] for _ in range(10)]
+    frames = [[(1, person(300, 200))] for _ in range(25)]          # one second
     mon = bh.BehaviourMonitor(enabled=["intrusion"],
                               restricted_zones={"Store room": ("22:00", "06:00")})
     check("inside the restricted hours (02:30) is flagged",
@@ -250,6 +251,39 @@ def test_intrusion():
                               restricted_zones={"Store room": ("22:00", "06:00")})
     check("outside them (14:00) is not",
           not run(mon, frames, zone, datetime(2026, 1, 1, 14, 0)))
+
+    # A drawn area, judged by where the feet are. Frame 640x360; the area is
+    # the right half of the floor below y = 250.
+    area = zones.Area("Store room", [[0.5, 0.69], [1, 0.69], [1, 1], [0.5, 1]])
+
+    def areas_run(boxes, clock=datetime(2026, 1, 1, 2, 30)):
+        mon = bh.BehaviourMonitor(enabled=["intrusion"], areas=zones.RestrictedAreas(areas=[area]))
+        out = []
+        for i, b in enumerate(boxes):
+            out += mon.update(np.array([b], np.float32), np.array([1]), at=i / FPS,
+                              clock=clock, size=(640, 360))
+        return out
+    stand = [person(480, 230)] * 25                          # feet at y 280: inside
+    ev = areas_run(stand)
+    check("feet in a drawn area for a second are flagged", kinds(ev) == ["intrusion"],
+          ev[0].evidence if ev else "nothing")
+    check("...after half a second, not at once", bool(ev) and ev[0].at >= 0.6)
+    check("the event names the area", bool(ev) and ev[0].zone == "Store room")
+    front = [person(480, 150)] * 25                          # feet at y 200: in front of it
+    check("a body over the area with the feet outside is not", not areas_run(front))
+    jump = [person(480, 150)] * 10 + [person(480, 230)] * 3 + [person(480, 150)] * 12
+    check("a box jumping in for three frames is not", not areas_run(jump))
+    check("an area restricted always is restricted at 14:00 too",
+          kinds(areas_run(stand, datetime(2026, 1, 1, 14, 0))) == ["intrusion"])
+    area = zones.Area("Yard", [[0.5, 0.69], [1, 0.69], [1, 1], [0.5, 1]], ("22:00", "06:00"))
+    check("an area restricted 22:00-06:00 is restricted at 02:30",
+          kinds(areas_run(stand)) == ["intrusion"])
+    check("...and open at 14:00", not areas_run(stand, datetime(2026, 1, 1, 14, 0)))
+    both = zones.RestrictedAreas(areas=[
+        zones.Area("A", [[0.5, 0.69], [1, 0.69], [1, 1], [0.5, 1]]),
+        zones.Area("B", [[0.7, 0.5], [1, 0.5], [1, 1], [0.7, 1]])])
+    check("overlapping areas: a person in both is in both",
+          [a.name for a in both.at(person(600, 230), 640, 360)] == ["A", "B"])
 
 
 def _texture(h=360, w=640, seed=0):

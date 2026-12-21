@@ -463,6 +463,12 @@ what keeps the match alive under different lighting (see *Lighting* above). If
 the frame holds more than one person it refuses to guess and lists each box;
 pass the right one with `--box x1,y1,x2,y2`.
 
+**Several cameras** share one watchlist, in the site folder: enrol with
+`CROWD_MASTER_SITE` set, and every camera of the site picks up the change
+within a few seconds, without a restart. A candidate found at one camera is
+handed to the next ones ([HANDOVER.md](HANDOVER.md)); a decision on the alert
+answers the case on every camera.
+
 ### Search footage by photo
 
 ```bash

@@ -1051,7 +1051,8 @@ class IdentityEngine:
     def __init__(self, data_dir: str, device: str = "cuda",
                  enable_face: bool = True, enable_reid: bool = True,
                  enable_gait: bool = False, enable_clothing: bool = True,
-                 force_reid: bool = False, on_candidate=None, logger=None):
+                 force_reid: bool = False, on_candidate=None, logger=None,
+                 watchlist_path: str = ""):
         self.dir = Path(data_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.log = logger
@@ -1060,7 +1061,11 @@ class IdentityEngine:
         self._recent: Dict[Tuple[int, str], float] = {}
         self._lock = threading.Lock()
         self._audit = self.dir / "identity_audit.csv"
-        self._wl_path = self.dir / "watchlist.json"
+        # The cameras of a site share one list (CROWD_MASTER_SITE): it is read
+        # again when another process changes it (reload_if_changed).
+        self._wl_path = Path(watchlist_path) if watchlist_path else self.dir / "watchlist.json"
+        self._wl_mtime: Optional[int] = None
+        self._wl_checked = -1e9
 
         self.backends: Dict[str, Backend] = {}
         if enable_reid:
@@ -1511,17 +1516,63 @@ class IdentityEngine:
         if not self._wl_path.exists():
             return
         try:
+            self._wl_mtime = self._wl_path.stat().st_mtime_ns
             for d in json.loads(self._wl_path.read_text(encoding="utf-8")):
                 self.watchlist[d["person_id"]] = WatchlistEntry(**d)
         except Exception as e:
             if self.log:
                 self.log.warning(f"Identity: watchlist load failed: {e}")
 
-    def _save(self) -> None:
+    def reload_if_changed(self, every_sec: float = 2.0) -> bool:
+        """Take in a list another process changed: tools/enrol.py, or another
+        camera of the site. Checked at most every few seconds."""
+        now = time.monotonic()
+        if now - self._wl_checked < every_sec:
+            return False
+        self._wl_checked = now
         try:
-            self._wl_path.write_text(
+            m: Optional[int] = self._wl_path.stat().st_mtime_ns
+        except OSError:
+            m = None
+        if m == self._wl_mtime:
+            return False
+        fresh: Dict[str, WatchlistEntry] = {}
+        if m is not None:
+            try:
+                for d in json.loads(self._wl_path.read_text(encoding="utf-8")):
+                    fresh[d["person_id"]] = WatchlistEntry(**d)
+            except Exception as e:                 # caught mid-write: next time
+                if self.log:
+                    self.log.warning(f"Identity: the changed watchlist could not be read yet ({e})")
+                return False
+        with self._lock:
+            before = set(self.watchlist)
+            self.watchlist = fresh
+        self._wl_mtime = m
+        self._check_probes()
+        if self.log:
+            added, gone = sorted(set(fresh) - before), sorted(before - set(fresh))
+            self.log.info("Identity: watchlist changed on disk — %d people%s%s", len(fresh),
+                          f"; added {', '.join(added)}" if added else "",
+                          f"; removed {', '.join(gone)}" if gone else "")
+        return True
+
+    def _save(self) -> None:
+        """Written whole and then put in place: another process may be reading."""
+        tmp = self._wl_path.with_name(f".{self._wl_path.name}.{os.getpid()}")
+        try:
+            tmp.write_text(
                 json.dumps([asdict(e) for e in self.watchlist.values()], indent=2),
                 encoding="utf-8")
+            for i in range(20):
+                try:
+                    os.replace(tmp, self._wl_path)
+                    break
+                except PermissionError:            # Windows: somebody has it open
+                    if i == 19:
+                        raise
+                    time.sleep(0.05)
+            self._wl_mtime = self._wl_path.stat().st_mtime_ns
         except Exception as e:
             if self.log:
                 self.log.warning(f"Identity: watchlist save failed: {e}")
@@ -1604,6 +1655,9 @@ class IdentitySupervisor:
         self.candidates = 0
         self.zoomed = 0
         self.bursts_abandoned = 0
+        # Called with (candidate, track id, alert or None) after each one is
+        # handled: how the other cameras of a site get told (handover.py).
+        self.on_hit = None
 
     # ── per-frame entry point ────────────────────────────────
     def process(self, frame: np.ndarray, boxes: np.ndarray,
@@ -1618,6 +1672,11 @@ class IdentitySupervisor:
             "checks": self.checks, "candidates": self.candidates,
             "zoomed": self.zoomed,
         }
+        try:
+            self.engine.reload_if_changed()
+        except Exception as e:
+            if self.log:
+                self.log.warning(f"Identity: watchlist reload failed: {e}")
         if track_ids is None or len(boxes) == 0:
             return out
 
@@ -1742,11 +1801,18 @@ class IdentitySupervisor:
             person = self.journey.person(uid)
             route = person.summary() if person is not None else ""
 
+        alert = None
         if self.alerts is not None:
-            self.alerts.raise_alert(
+            alert = self.alerts.raise_alert(
                 label=cand.label, person_id=cand.person_id, method=cand.method,
                 score=cand.score, track_id=tid, frame=frame, box=box,
                 person_uid=uid, frame_id=frame_id, journey=route)
+        if self.on_hit is not None:
+            try:
+                self.on_hit(cand, tid, alert)
+            except Exception as e:
+                if self.log:
+                    self.log.warning(f"Identity: telling the other cameras failed: {e}")
 
     def _capability(self, box: np.ndarray, tid: int, pose, pose_scale
                     ) -> Capability:

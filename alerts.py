@@ -114,6 +114,7 @@ class Alert:
     journey: str = ""
     confirmed: Optional[bool] = None
     operator: str = ""
+    case: str = ""                  # the hand-over case, when other cameras were told
 
     # What the score means, spelled out per method rather than left to the
     # reader. These strings go on the banner.

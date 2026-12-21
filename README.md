@@ -27,9 +27,15 @@ with the optional TensorRT engines (see "Speed").
 > for what it can do on your camera, the measured costs, and how to use it.
 >
 > It also adds **behaviour flags** — running, falls, loitering, counter-flow,
-> tailgating, intrusion — as a review queue rather than a prediction. See
+> tailgating, entering a restricted area drawn on the picture, things left
+> behind — as a review queue rather than a prediction. See
 > **[BEHAVIOUR.md](BEHAVIOUR.md)**. And it fixes a tracker reset that had broken
 > the counting of people crossing a gate together.
+>
+> And **a hand-over between cameras**: somebody flagged at one camera, by any of
+> the above or by an operator, is looked for at the next ones, and the best
+> look-alike is put on a card for an operator to answer. See
+> **[HANDOVER.md](HANDOVER.md)**.
 
 ## What it does
 
@@ -62,7 +68,10 @@ people passed in 81,792, and every face from 30 px between the eyes was
 matched); appearance matching on this project's own footage; behaviour flags
 against labelled public datasets (falls: 6 of the 8 a camera could see;
 running: 5 of the 12 runners it could see, every sprint, also at the 7 frames a
-second the live app examines; no false fall or running flag in 42 minutes). Gait was measured and dropped: it could not tell
+second the live app examines; no false fall or running flag in 42 minutes); the
+hand-over between cameras end to end on ChokePoint (the right person put
+forward in 78–85% of cases with people 70–390 px tall, 59% at 54 px, about 0.2
+wrong suggestions a case). Gait was measured and dropped: it could not tell
 people apart. Nothing is calibrated on your camera yet, and nothing is to be
 acted on until it is.
 
@@ -121,19 +130,22 @@ a video or pick a camera.
 | `O` | detection on/off | `.` / `,` | seek ±5 s |
 | `K` | controls overlay | `E` | export CNN to ONNX |
 | `Ctrl+R` | trigger retrain | `J` | write the journey report now |
-| `Y` / `U` | confirm / reject the watchlist candidate on screen | `L` | hide its banner, undecided |
+| `Y` / `U` | yes / no: the watchlist candidate on screen, else the hand-over card | `L` | hide the banner or the card, unanswered |
+| `1` | draw a restricted area: click its corners, `Enter` | `2` | mark a person: click them to hand them to the other cameras |
+| `0` | the hand-over card: the flag was a false alarm, stop looking on every camera | | |
 
 Gates are saved to `DATA/gates.json` and reloaded automatically.
 
-`Y` and `U` are not recorded until `CROWD_MASTER_OPERATOR` holds the reviewer's
-name: every decision in the audit log has one. Adding someone to the watchlist
+`Y`, `U`, `0` and `2` are not recorded until `CROWD_MASTER_OPERATOR` holds the
+reviewer's name: every decision in the audit log has one. Adding someone to the watchlist
 is in [IDENTITY.md](IDENTITY.md#3-using-it).
 
 ## Configuration
 
 Everything is overridable by environment variable — no code edits needed. The
 watchlist's settings are listed in [IDENTITY.md](IDENTITY.md#settings), the
-behaviour flags' in [BEHAVIOUR.md](BEHAVIOUR.md).
+behaviour flags' in [BEHAVIOUR.md](BEHAVIOUR.md), the hand-over's in
+[HANDOVER.md](HANDOVER.md#running-a-site).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -141,7 +153,10 @@ behaviour flags' in [BEHAVIOUR.md](BEHAVIOUR.md).
 | `CROWD_MASTER_INPUT_MODE` | `file` | `file` \| `webcam` \| `rtsp` |
 | `CROWD_MASTER_CAMERA_INDEX` | `0` | webcam index |
 | `CROWD_MASTER_CAMERA_URL` | — | RTSP URL |
-| `CROWD_MASTER_DATA_DIR` | `./DATA` | all outputs, logs and reports |
+| `CROWD_MASTER_DATA_DIR` | `./DATA` (`./DATA/<camera>` on a site) | all outputs, logs and reports |
+| `CROWD_MASTER_SITE` | — | the folder the cameras of a site share; turns the hand-over on ([HANDOVER.md](HANDOVER.md)) |
+| `CROWD_MASTER_CAMERA` | from the source | this camera's name on the site |
+| `CROWD_MASTER_NEXT` | — | the cameras somebody leaving this one reaches next; empty: all |
 | `CROWD_MASTER_DEVICE` | auto | `cuda` \| `cpu` |
 | `CROWD_MASTER_IMGSZ` | `640` | network input size; `960` = crowd mode (see "Speed") |
 | `CROWD_MASTER_TARGET_FPS` | `25` | adaptive input size aims for this; `0` = off |
@@ -406,7 +421,7 @@ Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 67 unit tests, no GPU, a few seconds
+pytest                                   # 129 unit tests, no GPU, under a minute
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
@@ -468,6 +483,9 @@ Everything lands in `DATA/` (or `CROWD_MASTER_DATA_DIR`):
 | `crowd_report.pdf` | the same report, formatted |
 | `crowd_master.log` | run log |
 | `gates.json` | gate geometry, reloaded on next run |
+| `restricted_areas.json` | restricted areas drawn with `1`, and their hours |
+| `behaviour_events.csv` | every behaviour flag and every verdict on it |
+| `handover.csv` | who was handed to or from other cameras, every look-alike put forward and every answer |
 | `drift_events.csv` | scene-drift events |
 | `events/*.mp4` | clips saved around anomalies |
 | `events/events.csv` | index of those clips |
@@ -487,6 +505,10 @@ Everything lands in `DATA/` (or `CROWD_MASTER_DATA_DIR`):
 | `frame_sync.py` | holds the picture back so each frame is drawn with its own boxes |
 | `tools/measure_box_alignment.py` | how well the drawn boxes sit on the people, on any clip |
 | `gap_tracker.py`, `trackers/bytetrack-gaps.yaml` | ByteTrack told how many frames passed between detections |
+| `identity.py`, `alerts.py`, `journey.py` | the watchlist, the control-room alert, journeys ([IDENTITY.md](IDENTITY.md)) |
+| `behaviour.py`, `zones.py`, `left_objects.py` | behaviour flags, restricted areas, things left behind ([BEHAVIOUR.md](BEHAVIOUR.md)) |
+| `handover.py`, `tools/run_site.py` | the hand-over between cameras, and starting the cameras of a site ([HANDOVER.md](HANDOVER.md)) |
+| `tools/measure_handover.py` | the hand-over measured end to end on ChokePoint |
 | `AUDIT.md` | code review: defects, measurements, what is outstanding |
 
 ## Notes

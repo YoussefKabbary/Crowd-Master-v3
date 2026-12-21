@@ -272,11 +272,34 @@ def _crowd_threshold_from_env(raw: str, default: int) -> int:
     return n
 
 
+def _camera_from_env() -> str:
+    """This camera's name among the cameras of a site: CROWD_MASTER_CAMERA,
+    else one made from the source."""
+    name = os.getenv("CROWD_MASTER_CAMERA", "").strip()
+    if name:
+        return name
+    mode = os.getenv("CROWD_MASTER_INPUT_MODE", "file").lower().strip()
+    if mode == "webcam":
+        return f"webcam{os.getenv('CROWD_MASTER_CAMERA_INDEX', '0')}"
+    if mode == "rtsp":
+        return "ip-camera"
+    return Path(os.getenv("CROWD_MASTER_VIDEO", "test_video.mp4")).stem or "camera"
+
+
+def _default_data_dir(base: Path) -> Path:
+    """DATA, or DATA/<camera> when the camera is one of a site's: two cameras
+    on one machine must not share gates, logs and clips."""
+    if os.getenv("CROWD_MASTER_SITE", "").strip():
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in _camera_from_env())[:40]
+        return base / "DATA" / (safe or "camera")
+    return base / "DATA"
+
+
 class Config:
     # ── Paths - Cross-Platform with Environment Variables ──────
     # Set VIDEO_PATH environment variable or put test_video.mp4 in same folder
     _base_dir = Path(__file__).parent
-    _data_dir = Path(os.getenv("CROWD_MASTER_DATA_DIR", _base_dir / "DATA"))
+    _data_dir = Path(os.getenv("CROWD_MASTER_DATA_DIR", "").strip() or _default_data_dir(_base_dir))
     
     # Create data directory if it doesn't exist
     _data_dir.mkdir(parents=True, exist_ok=True)
@@ -497,7 +520,7 @@ class Config:
     BEHAVIOUR_ENABLED = os.getenv("CROWD_MASTER_BEHAVIOUR", "1") == "1"
     BEHAVIOUR_FLAGS   = [f.strip() for f in os.getenv(
         "CROWD_MASTER_BEHAVIOUR_FLAGS",
-        "running,fall,loitering,counter_flow,tailgating,intrusion").split(",")
+        "running,fall,loitering,counter_flow,tailgating,intrusion,left_object").split(",")
         if f.strip()]
     LOITER_SEC        = float(os.getenv("CROWD_MASTER_LOITER_SEC", "60"))
     # JSON: {"Corridor B": [1, 0]} — zone name -> allowed direction (x, y)
@@ -508,6 +531,30 @@ class Config:
     # JSON: {"Store room": ["22:00", "06:00"]} — zone -> restricted hours
     RESTRICTED_ZONES  = json.loads(os.getenv("CROWD_MASTER_RESTRICTED_ZONES", "{}") or "{}")
     BEHAVIOUR_CLIP    = os.getenv("CROWD_MASTER_BEHAVIOUR_CLIP", "1") == "1"
+    # Restricted areas, drawn on the picture with key 1 and judged by where
+    # people's feet are (zones.py). Kept here; CROWD_MASTER_RESTRICTED_ZONES
+    # above still works, its zones becoming areas of their own.
+    RESTRICTED_AREAS_FILE = str(_data_dir / "restricted_areas.json")
+    # Things left behind (left_objects.py): flagged once nobody has been by
+    # them for this long. "left_object" in the flags above turns it on.
+    LEFT_OBJECT_SEC   = float(os.getenv("CROWD_MASTER_LEFT_OBJECT_SEC", "30"))
+
+    # ── Several cameras: hand-over (v3) ────────────────────────
+    # The cameras of a site share a folder. Each tells the others whom it
+    # flagged, and looks for whom they flagged (handover.py, HANDOVER.md).
+    # Off until CROWD_MASTER_SITE names the folder.
+    SITE_DIR      = os.getenv("CROWD_MASTER_SITE", "").strip()
+    CAMERA_NAME   = _camera_from_env()
+    # The cameras somebody leaving this one reaches next; empty: all of them.
+    NEXT_CAMERAS  = [c.strip() for c in os.getenv("CROWD_MASTER_NEXT", "").split(",")
+                     if c.strip()]
+    # A recording: when it was made ("2026-12-20 18:30:00"), so that cameras
+    # played one after another line up. A live camera goes by the clock.
+    START_TIME    = os.getenv("CROWD_MASTER_START_TIME", "")
+    HANDOVER_SEC  = float(os.getenv("CROWD_MASTER_HANDOVER_SEC", "300"))
+    HANDOVER_KEEP_HOURS = float(os.getenv("CROWD_MASTER_HANDOVER_KEEP_HOURS", "24"))
+    # The cameras of a site share one watchlist, kept in the site folder.
+    WATCHLIST_DIR = SITE_DIR or str(_data_dir)
 
     # ── Anomaly ────────────────────────────────────────────────
     # Tunable per site: a busy doorway and a quiet prayer hall need different
@@ -1240,6 +1287,11 @@ class DetectionResult:
         self.behaviour_stats: Dict[str, Any] = {}
         self.behaviour_total = 0
         self.behaviour_last = ""
+        # Hand-over between cameras: track id -> (what its box says,
+        # confirmed), and counts for the HUD. Left objects: (box, name).
+        self.handover_tracks: Dict[int, Tuple[str, bool]] = {}
+        self.handover_stats: Dict[str, Any] = {}
+        self.left_objects: List[Tuple[List[float], str]] = []
         # How far the display holds the picture back so boxes sit on the frame
         # they were found on (frame_sync.py). Shown on the HUD: the operator
         # is entitled to know the view is not live to the millisecond.
@@ -1337,6 +1389,19 @@ class PanZoomView:
         x1 = max(0, min(cx - cw//2, w - cw))
         y1 = max(0, min(cy - ch//2, h - ch))
         return x1, y1, cw, ch
+
+    def to_frame(self, x: float, y: float) -> Tuple[float, float]:
+        """A point on screen back to the picture before the zoom: a corner
+        clicked while zoomed in must land where it was clicked."""
+        w, h = getattr(self, "_fw", 0), getattr(self, "_fh", 0)
+        if not w or not h or self.zoom == 1.0:
+            return float(x), float(y)
+        if self.zoom > 1.0:
+            x1, y1, cw, ch = self._crop_rect(w, h)
+            return x1 + x * cw / w, y1 + y * ch / h
+        nw, nh = max(1, int(w * self.zoom)), max(1, int(h * self.zoom))
+        ox, oy = (w - nw) // 2, (h - nh) // 2
+        return (x - ox) * w / nw, (y - oy) * h / nh
 
     def apply(self, frame: np.ndarray, enhance: bool = False) -> np.ndarray:
         h, w = frame.shape[:2]
@@ -2253,7 +2318,7 @@ class DetectionWorker(threading.Thread):
                  warmup_frame: Optional[np.ndarray] = None,
                  aux_yolo=None,
                  identity_sup=None, journey=None, behaviour=None,
-                 video_fps: float = 25.0):
+                 video_fps: float = 25.0, handover=None, left_objects=None):
         super().__init__(name="DetectionWorker", daemon=True)
         # v3: watchlist matching and journey building. Both optional — with no
         # watchlist and no identity module installed the worker behaves exactly
@@ -2261,6 +2326,8 @@ class DetectionWorker(threading.Thread):
         self.identity_sup = identity_sup
         self.journey      = journey
         self.behaviour    = behaviour
+        self.handover     = handover        # other cameras (handover.py)
+        self.left_objects = left_objects    # things left behind (left_objects.py)
         # Journeys and behaviour measure time between sightings; they must use
         # the video's clock, not the wall clock (see JourneyTracker.set_time).
         self.video_fps    = float(video_fps) if video_fps and video_fps > 0 else 25.0
@@ -2704,9 +2771,10 @@ class DetectionWorker(threading.Thread):
 
             # ── BEHAVIOUR FLAGS (v3) ─────────────────────────
             beh_state: Dict[str, Any] = {}
+            new_events: List[Any] = []
             if self.behaviour is not None:
                 try:
-                    self.behaviour.update(
+                    new_events = self.behaviour.update(
                         bo_t, ids_t, frame_id=frame_id,
                         zone_of=lambda b: self._zone_of(b, orig_w, orig_h),
                         crossings=crossings, frame=frame)
@@ -2720,6 +2788,34 @@ class DetectionWorker(threading.Thread):
                     }
                 except Exception as e:
                     logger.warning(f"Behaviour pass failed on frame {frame_id}: {e}")
+
+            # ── THINGS LEFT BEHIND, OTHER CAMERAS (v3) ───────
+            left_now: List[Tuple[List[float], str]] = []
+            if self.left_objects is not None:
+                try:
+                    moving = bool(getattr(self.behaviour, "moving", False))
+                    for obj in self.left_objects.update(frame, bo_t, video_t, moving=moving):
+                        self._left_object(obj, frame_id, video_t)
+                    left_now = [(list(o.box), o.name) for o in self.left_objects.present()]
+                except Exception as e:
+                    logger.warning(f"Left-object pass failed on frame {frame_id}: {e}")
+            ho_state: Dict[str, Any] = {}
+            if self.handover is not None:
+                try:
+                    self.handover.update(frame, bo_t, ids_t, video_t,
+                                         person_of=id_state.get("track_person", {}),
+                                         crossings=crossings)
+                    # Each flag raised here goes to the next cameras, with the
+                    # person's picture and what they look like as numbers.
+                    for ev in new_events:
+                        if ev.track_id >= 0:
+                            ev.case = self.handover.flag(
+                                ev.kind, track=ev.track_id, evidence=ev.evidence,
+                                label=ev.zone if ev.kind == "intrusion" else "")
+                    ho_state = {"tracks": self.handover.tracks(),
+                                "stats": self.handover.stats()}
+                except Exception as e:
+                    logger.warning(f"Hand-over pass failed on frame {frame_id}: {e}")
 
             # ── FUSION ───────────────────────────────────────
             final, orphans, fconf = self.fusion.fuse(
@@ -2799,8 +2895,46 @@ class DetectionWorker(threading.Thread):
                 behaviour_stats  = beh_state.get("stats", {}),
                 behaviour_total  = beh_state.get("total", 0),
                 behaviour_last   = beh_state.get("last", ""),
+                handover_tracks  = ho_state.get("tracks", {}),
+                handover_stats   = ho_state.get("stats", {}),
+                left_objects     = left_now,
             )
             self.result.push_detection(frame_id, do, body_ids, bc, hc_o, orphans)
+
+    def _left_object(self, obj, frame_id: int, t: float) -> None:
+        """Into the review queue. And if exactly one person was by it when it
+        appeared, they go to the next cameras: it may be theirs, it may not."""
+        what = obj.name or "object"
+        alone = t - max(obj.since, obj.alone_since)
+        evidence = (f"{what} about {obj.size:.2f} body heights, there {t - obj.since:.0f} s, "
+                    f"nobody by it for {alone:.0f} s")
+        ev = None
+        if self.behaviour is not None:
+            ev = self.behaviour.add("left_object", obj.box, evidence, severity=0.7,
+                                    frame_id=frame_id, at=t)
+        if self.handover is not None:
+            owner = self.handover.who_was_at(obj.box, obj.since)
+            if owner:
+                cid = self.handover.flag(
+                    "left_object", person=owner,
+                    evidence=f"was by a {what} when it appeared, which was then left ({evidence})")
+                if ev is not None:
+                    ev.case = cid
+
+    def close_up(self, crop: np.ndarray) -> List[Tuple[str, float, Tuple[float, ...]]]:
+        """What the second detector sees in a crop, of every kind it knows:
+        (name, confidence, box). Asked before a left object is flagged."""
+        model = self.aux_yolo
+        if model is None or model is self.body_yolo:
+            return []                       # never the tracked model: it keeps state
+        res = model.predict(crop, conf=0.25, verbose=False)
+        out = []
+        for r in res:
+            names = getattr(r, "names", {}) or {}
+            for b in r.boxes:
+                out.append((str(names.get(int(b.cls), "")), float(b.conf),
+                            tuple(float(v) for v in b.xyxy[0].tolist())))
+        return out
 
     @property
     def aux_yolo(self):
@@ -3791,7 +3925,7 @@ def _ref_slug(s: str) -> str:
 
 
 def start_api(result: DetectionResult, gate_mgr: GateManager, cfg: Config,
-              identity=None, journeys=None, alerts=None, behaviour=None):
+              identity=None, journeys=None, alerts=None, behaviour=None, handover=None):
     if not cfg.API_ENABLED:
         return
     host = str(getattr(cfg, "API_HOST", "127.0.0.1"))
@@ -3897,6 +4031,9 @@ def start_api(result: DetectionResult, gate_mgr: GateManager, cfg: Config,
             ok = alerts.decide(index, bool(is_match), operator)
             if not ok:
                 raise HTTPException(status_code=404, detail="no such alert")
+            a = alerts.alerts[index]
+            if handover is not None and a.case:
+                handover.judge(a.case, bool(is_match), operator, kind="watchlist")
             return {"ok": True, "index": index, "confirmed": bool(is_match)}
 
         @app.get("/api/journeys")
@@ -3961,7 +4098,48 @@ def start_api(result: DetectionResult, gate_mgr: GateManager, cfg: Config,
                 raise HTTPException(status_code=400, detail="operator name is required")
             if not behaviour.review(index, bool(real), operator):
                 raise HTTPException(status_code=404, detail="no such event")
+            ev = behaviour.queue[index]
+            if handover is not None and ev.case:
+                # A false alarm here stops the search on every camera.
+                handover.judge(ev.case, bool(real), operator, kind=ev.kind)
             return {"ok": True, "index": index, "real": bool(real)}
+
+        @app.get("/api/cases")
+        def cases(x_api_key: Optional[str] = Header(default=None)):
+            _auth(x_api_key)
+            if handover is None:
+                return {"enabled": False, "cases": []}
+            return {"enabled": True, "camera": handover.camera,
+                    "stats": handover.stats(), "cases": handover.cases(),
+                    "note": ("People flagged at one camera and looked for at the "
+                             "others. A look-alike is a suggestion for a person to "
+                             "check against the picture from the first camera; "
+                             "this system does not say two pictures show the same "
+                             "person.")}
+
+        @app.post("/api/cases/decide")
+        def cases_decide(case: str, sighting: str, same: bool, operator: str = "",
+                         x_api_key: Optional[str] = Header(default=None)):
+            _auth(x_api_key)
+            if handover is None:
+                raise HTTPException(status_code=404, detail="hand-over is off")
+            if not operator:
+                raise HTTPException(status_code=400, detail="operator name is required")
+            if not handover.decide(case, sighting, bool(same), operator):
+                raise HTTPException(status_code=404, detail="no such case or sighting")
+            return {"ok": True, "case": case, "sighting": sighting, "same": bool(same)}
+
+        @app.post("/api/cases/judge")
+        def cases_judge(case: str, right: bool, operator: str = "", kind: str = "",
+                        x_api_key: Optional[str] = Header(default=None)):
+            _auth(x_api_key)
+            if handover is None:
+                raise HTTPException(status_code=404, detail="hand-over is off")
+            if not operator:
+                raise HTTPException(status_code=400, detail="operator name is required")
+            if not handover.judge(case, bool(right), operator, kind=kind):
+                raise HTTPException(status_code=404, detail="no such case")
+            return {"ok": True, "case": case, "right": bool(right)}
 
         def _run():
             uvicorn.run(app, host=host, port=cfg.API_PORT, log_level="error")
@@ -3979,7 +4157,8 @@ def draw_boxes(frame: np.ndarray, boxes: np.ndarray,
                ids, confs, crowd_thr: int, cfg: Config,
                flagged: Optional[Dict[int, str]] = None,
                person_of: Optional[Dict[int, int]] = None,
-               behaviour: Optional[Dict[int, str]] = None):
+               behaviour: Optional[Dict[int, str]] = None,
+               handover: Optional[Dict[int, Tuple[str, bool]]] = None):
     """Boxes, with a watchlist candidate marked out from the crowd.
 
     ★ v3: a flagged person is drawn in white on red with the label attached, and
@@ -3998,15 +4177,19 @@ def draw_boxes(frame: np.ndarray, boxes: np.ndarray,
     flagged = flagged or {}
     person_of = person_of or {}
     behaviour = behaviour or {}
+    handover = handover or {}
     for i, box in enumerate(boxes):
         x1,y1,x2,y2 = map(int, box)
         tid  = int(ids[i])     if ids   is not None and i < len(ids)   else i
         conf = float(confs[i]) if confs is not None and i < len(confs) else 0.0
         label_for = flagged.get(tid)
         beh = None if label_for else behaviour.get(tid)
+        # Somebody another camera flagged, or this one handed on (handover.py).
+        ho = None if (label_for or beh) else handover.get(tid)
         # Watchlist red outranks behaviour orange; behaviour outranks density.
-        colour = (0, 0, 255) if label_for else ((0, 140, 255) if beh else c)
-        thickness = 3 if (label_for or beh) else 2
+        colour = ((0, 0, 255) if label_for else (0, 140, 255) if beh else
+                  ((0, 90, 255) if ho[1] else (0, 200, 255)) if ho else c)
+        thickness = 3 if (label_for or beh or ho) else 2
         cv2.rectangle(frame, (x1,y1), (x2,y2), colour, thickness)
         if label_for:
             # A second, offset outline so the marked person stays visible
@@ -4017,6 +4200,8 @@ def draw_boxes(frame: np.ndarray, boxes: np.ndarray,
             # "for review" on the box itself: an orange outline must not read
             # as an accusation to someone glancing at the screen.
             label = f"{beh.replace('_', ' ')} - for review"
+        elif ho:
+            label = ho[0]
         else:
             uid = person_of.get(tid)
             label = (f"P{uid} (id:{tid}) {conf:.2f}" if uid
@@ -4243,11 +4428,26 @@ class HudRenderer:
             if bstats.get("blind"):
                 rows.append(("Too slow for", ", ".join(bstats["blind"]), self.C_WARN))
             for kind in ("running", "fall", "loitering", "counter_flow",
-                         "tailgating", "intrusion"):
+                         "tailgating", "intrusion", "left_object"):
                 if counts.get(kind):
                     rows.append((kind.replace("_", " ").capitalize(),
                                  str(counts[kind]), self.C_VALUE))
             sections.append(("BEHAVIOUR", rows))
+
+        # Other cameras: who is being looked for here, what waits for an
+        # answer, and any camera that went quiet. Silence from a camera that
+        # stopped reporting must not read as "nobody went that way".
+        hstats = getattr(snap, "handover_stats", None) or {}
+        if hstats:
+            looking, answer = hstats.get("looking_for", 0), hstats.get("to_review", 0)
+            rows = [("This camera", f"{hstats.get('camera', '')} (of {hstats.get('cameras', 1)})",
+                     self.C_LABEL),
+                    ("Looking for", str(looking), self.C_WARN if looking else self.C_LABEL),
+                    ("To answer", str(answer), self.C_ALERT if answer else self.C_LABEL),
+                    ("Handed on", str(hstats.get("handed_over", 0)), self.C_LABEL)]
+            if hstats.get("silent"):
+                rows.append(("No word from", ", ".join(hstats["silent"]), self.C_ALERT))
+            sections.append(("HAND-OVER", rows))
 
         alerts = (snap.anomalies or [])[:2]
 
@@ -4678,10 +4878,10 @@ def draw_controls_overlay(frame: np.ndarray, cfg: Config, player, gate_mgr: Gate
 
     left = [("Q", "quit"), ("P", "pause"), ("S", "snapshot"), ("+/-", "speed"),
             ("[ ]", "zoom"), ("WAD", "pan"), ("R", "reset view"),
-            ("Y", "confirm alert"), ("U", "reject alert")]
+            ("Y", "yes / confirm"), ("U", "no / reject"), ("1", "restrict area")]
     right = [("B", "boxes"), ("H", "heads"), ("N", "stats"), ("Z", "zones"),
              ("M", "heatmap"), ("G", "gate draw"), ("O", "detection"),
-             ("L", "hide alert"), ("J", "journeys")]
+             ("L", "hide alert"), ("J", "journeys"), ("2", "mark person")]
     flags = [("Box", show_boxes), ("Head", show_heads), ("Stat", show_stats),
              ("Zone", show_zones), ("Heat", show_heatmap), ("Enh", enhance_mode)]
 
@@ -4930,6 +5130,9 @@ class VideoLauncher:
             self.cfg.DRIFT_LOG   = str(self.cfg._data_dir / "drift_events.csv")
             self.cfg.ONNX_PATH   = str(self.cfg._data_dir / "crowd_model.onnx")
             self.cfg.GATES_FILE  = str(self.cfg._data_dir / "gates.json")
+            self.cfg.RESTRICTED_AREAS_FILE = str(self.cfg._data_dir / "restricted_areas.json")
+            if not self.cfg.SITE_DIR:
+                self.cfg.WATCHLIST_DIR = str(self.cfg._data_dir)
             self.cfg.USE_FP16    = fp16_var.get()
             self.result = source_label(self.cfg)
             started["v"] = True
@@ -5134,6 +5337,9 @@ def run(cfg: Config):
                     enable_clothing=cfg.IDENTITY_CLOTHING,
                     enable_gait=cfg.IDENTITY_GAIT,
                     force_reid=cfg.IDENTITY_REID_FORCE,
+                    # The site's one watchlist when cameras share a folder;
+                    # calibration and the audit log stay this camera's own.
+                    watchlist_path=str(Path(cfg.WATCHLIST_DIR) / "watchlist.json"),
                     logger=logger)
                 zoom = (_id.AutoZoom(min_native_width=cfg.AUTOZOOM_MIN_WIDTH)
                         if cfg.IDENTITY_AUTOZOOM else None)
@@ -5172,6 +5378,19 @@ def run(cfg: Config):
                 "them.", e)
             identity_engine = journey_tracker = alert_mgr = identity_sup = None
 
+    # Restricted areas: drawn with key 1 and kept in a file, plus any named
+    # zones the settings restrict (CROWD_MASTER_RESTRICTED_ZONES), all judged
+    # the same way, by where the feet are.
+    restricted = None
+    try:
+        import zones as _zn
+        restricted = _zn.RestrictedAreas(
+            cfg.RESTRICTED_AREAS_FILE, logger=logger,
+            extra=_zn.from_rectangles(cfg.ZONES, cfg.RESTRICTED_ZONES))
+    except Exception as e:
+        logger.error(f"Restricted areas unavailable ({e}) — intrusion cannot be flagged.")
+        restricted = None
+
     behaviour_mon = None
     if cfg.BEHAVIOUR_ENABLED:
         try:
@@ -5180,12 +5399,12 @@ def run(cfg: Config):
                 str(cfg._data_dir),
                 one_way_zones={k: tuple(v) for k, v in cfg.ONE_WAY_ZONES.items()},
                 controlled_gates=cfg.CONTROLLED_GATES,
-                restricted_zones={k: tuple(v) for k, v in cfg.RESTRICTED_ZONES.items()},
-                enabled=cfg.BEHAVIOUR_FLAGS, logger=logger)
+                enabled=cfg.BEHAVIOUR_FLAGS, areas=restricted, logger=logger)
             behaviour_mon.LOITER_SEC = cfg.LOITER_SEC
             silent = [k for k, on in (("counter_flow", cfg.ONE_WAY_ZONES),
                                       ("tailgating", cfg.CONTROLLED_GATES),
-                                      ("intrusion", cfg.RESTRICTED_ZONES))
+                                      ("intrusion", restricted is not None
+                                       and restricted.every()))
                       if k in cfg.BEHAVIOUR_FLAGS and not on]
             logger.info("Behaviour flags: %s (review queue, no siren)%s",
                         ", ".join(cfg.BEHAVIOUR_FLAGS),
@@ -5194,6 +5413,60 @@ def run(cfg: Config):
         except Exception as e:
             logger.warning(f"Behaviour flags unavailable ({e}) — continuing without them.")
             behaviour_mon = None
+
+    left_mon = None
+    if behaviour_mon is not None and "left_object" in cfg.BEHAVIOUR_FLAGS:
+        try:
+            import left_objects as _lo
+            left_mon = _lo.LeftObjects(left_sec=cfg.LEFT_OBJECT_SEC)
+            logger.info("Left objects: flagged after %.0f s with nobody by them "
+                        "(review queue, no siren)", cfg.LEFT_OBJECT_SEC)
+        except Exception as e:
+            logger.warning(f"Left objects unavailable ({e}) — continuing without them.")
+
+    # Other cameras of the site. Off unless CROWD_MASTER_SITE names the folder
+    # they share. The siren sounds at the next camera only for somebody on
+    # the watchlist whom an operator confirmed: a look-alike of a behaviour
+    # flag is a card to answer, not an alarm.
+    handover = None
+    if cfg.SITE_DIR:
+        try:
+            import handover as _ho
+            _live = is_live_source(cfg)
+            _start = _ho.parse_start(cfg.START_TIME)
+            if not _live and _start is None:
+                logger.info("Hand-over: this recording is taken to start now. Set "
+                            "CROWD_MASTER_START_TIME to when it was made, so cameras "
+                            "played one after another line up.")
+
+            def _suggested(case, sighting):
+                if alert_mgr is not None and "watchlist" in case.kinds and case.sure:
+                    alert_mgr.siren.wail(urgent=True)
+
+            handover = _ho.HandOver(
+                cfg.SITE_DIR, cfg.CAMERA_NAME, engine=identity_engine,
+                to=cfg.NEXT_CAMERAS, window_sec=cfg.HANDOVER_SEC, live=_live,
+                start=_start, keep_hours=cfg.HANDOVER_KEEP_HOURS,
+                data_dir=str(cfg._data_dir), on_suggest=_suggested, logger=logger)
+            logger.info("Hand-over: camera '%s' of the site in %s; its flags go to %s",
+                        handover.camera, cfg.SITE_DIR,
+                        ", ".join(cfg.NEXT_CAMERAS) or "every camera of the site")
+            if identity_engine is None:
+                logger.warning("Hand-over: identity is off, so nobody here can be "
+                               "compared with the people other cameras flag. Flags "
+                               "are still sent.")
+            if identity_sup is not None:
+                def _hit(cand, tid, alert):
+                    cid = handover.flag("watchlist", track=tid, label=cand.label,
+                                        subject=cand.person_id,
+                                        evidence=f"{cand.method} {cand.score:.2f}, "
+                                                 "a watchlist candidate")
+                    if alert is not None and cid:
+                        alert.case = cid
+                identity_sup.on_hit = _hit
+        except Exception as e:
+            logger.error(f"Hand-over unavailable ({e}) — this camera works alone.")
+            handover = None
 
     loader.step("Starting Detection Worker...")
     det_worker = DetectionWorker(
@@ -5204,7 +5477,10 @@ def run(cfg: Config):
         warmup_frame=_warm,
         identity_sup=identity_sup, journey=journey_tracker,
         behaviour=behaviour_mon, video_fps=fps,
+        handover=handover, left_objects=left_mon,
     )
+    if left_mon is not None:
+        left_mon.look = det_worker.close_up      # a close look before it says anything
     det_worker.start()
 
     loader.step("Starting Analytics thread...")
@@ -5219,7 +5495,7 @@ def run(cfg: Config):
     loader.step("Starting REST API...")
     start_api(result, gate_mgr, cfg,
               identity=identity_engine, journeys=journey_tracker,
-              alerts=alert_mgr, behaviour=behaviour_mon)
+              alerts=alert_mgr, behaviour=behaviour_mon, handover=handover)
 
     loader.step("System ready!")
     loader.done()
@@ -5248,6 +5524,48 @@ def run(cfg: Config):
     last_frame    = None
     needs_redraw  = True   # force the first paint
     behaviour_seen = 0     # behaviour events already given a clip
+    # The hand-over card on screen (Y, U, L and 0 answer it), what the mouse
+    # is doing, and what the mouse callbacks need to know about the view.
+    ho_view = None
+    if handover is not None:
+        import handover as _ho
+        ho_view = _ho.HandOverView(_HUD._font)
+    ho_shown = None
+    _view: Dict[str, Any] = {"vs": 1.0, "boxes": (np.zeros((0, 4), np.float32), None),
+                             "mark": False, "size": (frame_w, frame_h)}
+
+    def _mouse_back() -> None:
+        """Give the mouse back to gate drawing, or to nothing."""
+        _view["mark"] = False
+        if display_enabled:
+            cv2.setMouseCallback(WIN_NAME, gate_mgr._mouse_cb if gate_mgr._draw_mode
+                                 else (lambda *a: None))
+
+    def _area_mouse(event, x, y, flags, param):
+        fx, fy = pz.to_frame(x, y)
+        restricted.mouse(event, int(fx / _view["vs"]), int(fy / _view["vs"]))
+
+    def _mark_mouse(event, x, y, flags, param):
+        if event != cv2.EVENT_LBUTTONDOWN:
+            return
+        fx, fy = pz.to_frame(x, y)
+        vx, vy = fx / _view["vs"], fy / _view["vs"]
+        _b, _ids = _view["boxes"]
+        hits = sorted((float((b[2] - b[0]) * (b[3] - b[1])), int(_ids[i]))
+                      for i, b in enumerate(_b)
+                      if _ids is not None and i < len(_ids) and int(_ids[i]) >= 0
+                      and b[0] <= vx <= b[2] and b[1] <= vy <= b[3])
+        _mouse_back()
+        if not hits:
+            logger.info("Mark a person: there is nobody there. Press 2 and click inside a box.")
+            return
+        _who = os.getenv("CROWD_MASTER_OPERATOR", "").strip()
+        _cid = handover.flag("marked", track=hits[0][1], evidence=f"marked by {_who}")
+        if _cid:
+            logger.info("Marked by %s: track %d, handed to the other cameras (case %s)",
+                        _who, hits[0][1], _cid)
+        else:
+            logger.info("Mark a person: not seen long enough to hand over yet; try again.")
     fps_hist      = deque(maxlen=30)
     last_draw_t   = time.perf_counter()
     rec_writer, rec_size, rec_frames = None, None, 0   # CROWD_MASTER_RECORD
@@ -5357,7 +5675,9 @@ def run(cfg: Config):
                        snap.crowd_thr, cfg,
                        flagged=getattr(snap, "flagged_tracks", None),
                        person_of=getattr(snap, "track_person", None),
-                       behaviour=getattr(snap, "behaviour_tracks", None))
+                       behaviour=getattr(snap, "behaviour_tracks", None),
+                       handover=getattr(snap, "handover_tracks", None))
+        _view["vs"], _view["boxes"], _view["size"] = vs, (sb, si), (raw.shape[1], raw.shape[0])
 
         if show_heads:
             sh, so = sync.heads_for(last_frame_id, sb, si)
@@ -5369,6 +5689,22 @@ def run(cfg: Config):
         if show_zones:
             draw_zones(display, cfg.ZONES, zone_counts,
                        display.shape[1], display.shape[0])
+
+        # Restricted areas and things left behind travel with the footage,
+        # so they are drawn before the pan/zoom as well.
+        if restricted is not None and (restricted.every() or restricted.drawing is not None):
+            _in = sorted({a.name for b in sb for a in restricted.at(b, *_view["size"])})
+            restricted.draw(display, datetime.now(), occupied=_in)
+            if restricted.drawing is not None:
+                needs_redraw = True              # corners appear as they are clicked
+        for _box, _name in (getattr(snap, "left_objects", None) or []):
+            _x1, _y1, _x2, _y2 = (int(v * vs) for v in _box)
+            cv2.rectangle(display, (_x1, _y1), (_x2, _y2), (0, 215, 255), 2)
+            _lab = f"left {_name or 'object'} - for review"
+            (_tw, _th), _ = cv2.getTextSize(_lab, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            cv2.rectangle(display, (_x1, _y1 - _th - 8), (_x1 + _tw + 6, _y1), (0, 215, 255), -1)
+            cv2.putText(display, _lab, (_x1 + 3, _y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        (20, 20, 20), 1, cv2.LINE_AA)
 
         # Gates live in video coordinates, so they are drawn BEFORE the pan/zoom
         # transform and travel with the footage.
@@ -5397,7 +5733,7 @@ def run(cfg: Config):
                 # tools/enrol.py copies the first reference photo here, so the
                 # operator compares two images rather than trusting a number.
                 _ref = None
-                _rp = os.path.join(str(cfg._data_dir), "watchlist_refs",
+                _rp = os.path.join(str(cfg.WATCHLIST_DIR), "watchlist_refs",
                                    _ref_slug(active_alert.person_id) + ".jpg")
                 if os.path.exists(_rp):
                     _ref = cv2.imread(_rp)
@@ -5407,6 +5743,22 @@ def run(cfg: Config):
                 needs_redraw = True          # keep the pulse animating
             except Exception as e:
                 logger.warning(f"Alert banner failed: {e}")
+
+        # ── v3: people other cameras flagged ──────────────────
+        # Who is being looked for, bottom left, and the look-alike to answer,
+        # top right. The card waits while a watchlist banner is up: one
+        # question on screen at a time, so Y and U are never ambiguous.
+        ho_shown = None
+        if ho_view is not None:
+            try:
+                ho_shown = ho_view.draw(display, handover, card=active_alert is None)
+            except Exception as e:
+                logger.warning(f"Hand-over panel failed: {e}")
+        if _view["mark"]:
+            cv2.rectangle(display, (0, 0), (display.shape[1], 34), (0, 110, 200), -1)
+            cv2.putText(display, "MARK A PERSON  -  click on them to hand them to the other "
+                        "cameras   (Esc cancels)", (12, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                        (255, 255, 255), 1, cv2.LINE_AA)
 
         # The composed view, banner included, once per source frame — so the
         # recording plays at the source's speed. Written before the controls
@@ -5476,6 +5828,22 @@ def run(cfg: Config):
         key = (raw_key & 0xFF) if raw_key >= 0 else 255
         if raw_key >= 0:
             needs_redraw = True          # reflect whatever the key changed
+
+        # Drawing a restricted area takes Enter, Backspace and Esc until done.
+        if restricted is not None and restricted.drawing is not None:
+            if display_enabled and cv2.getWindowProperty(WIN_NAME, cv2.WND_PROP_VISIBLE) < 1:
+                restricted.key(27)               # window closed: the area is given up
+                quit_flag = True
+            elif raw_key >= 0:
+                restricted.key(key)
+                if restricted.drawing is None:
+                    _mouse_back()
+            continue
+        if _view["mark"] and key in (27, ord("g"), ord("1")):
+            _mouse_back()
+            logger.info("Mark a person: cancelled.")
+            if key == 27:
+                continue
 
         if key == ord("q"):
             quit_flag = True
@@ -5570,13 +5938,23 @@ def run(cfg: Config):
         # Y and U record a human decision against the alert on screen. The
         # operator name comes from CROWD_MASTER_OPERATOR so the audit row says
         # who cleared or confirmed it; an anonymous decision is not reviewable.
-        elif key in (ord("y"), ord("u")) and alert_mgr is not None:
-            _a = alert_mgr.active()
-            if _a is None:
-                logger.info("No alert on screen to decide on.")
+        elif key in (ord("y"), ord("u")) and (alert_mgr is not None or ho_shown is not None):
+            _a = alert_mgr.active() if alert_mgr is not None else None
+            _who = os.getenv("CROWD_MASTER_OPERATOR", "").strip()
+            if _a is None and ho_shown is not None:
+                # The hand-over card: are the two pictures the same person?
+                if not _who:
+                    logger.warning(
+                        "Answer not recorded: set CROWD_MASTER_OPERATOR to the "
+                        "reviewer's name first. Whether two pictures show the same "
+                        "person is a decision somebody has to put their name to.")
+                else:
+                    handover.decide(ho_shown[0].id, ho_shown[1].id, key == ord("y"),
+                                    operator=_who)
+            elif _a is None:
+                logger.info("Nothing on screen to decide on.")
             else:
                 _idx = alert_mgr.alerts.index(_a)
-                _who = os.getenv("CROWD_MASTER_OPERATOR", "").strip()
                 if not _who:
                     logger.warning(
                         "Decision not recorded: set CROWD_MASTER_OPERATOR to the "
@@ -5585,6 +5963,8 @@ def run(cfg: Config):
                 else:
                     _yes = (key == ord("y"))
                     alert_mgr.decide(_idx, _yes, operator=_who)
+                    if handover is not None and _a.case:
+                        handover.judge(_a.case, _yes, _who, kind="watchlist")
                     if identity_engine is not None:
                         for _i, _c in enumerate(identity_engine.candidates):
                             if (_c.track_id == _a.track_id
@@ -5595,9 +5975,38 @@ def run(cfg: Config):
                     logger.info("Alert %s by %s: %s",
                                 "CONFIRMED" if _yes else "REJECTED", _who, _a.label)
 
-        elif key == ord("l") and alert_mgr is not None:
-            if alert_mgr.dismiss_active():
+        elif key == ord("l") and (alert_mgr is not None or ho_shown is not None):
+            if alert_mgr is not None and alert_mgr.dismiss_active():
                 logger.info("Alert banner hidden — still pending in the queue.")
+            elif ho_shown is not None:
+                handover.hide(ho_shown[1].id)
+                logger.info("Hand-over card hidden, not answered.")
+
+        elif key == ord("0") and ho_shown is not None:
+            # False alarm: the flag at the first camera was wrong. Nobody is
+            # looked for any longer, on any camera.
+            _who = os.getenv("CROWD_MASTER_OPERATOR", "").strip()
+            if not _who:
+                logger.warning("Not recorded: set CROWD_MASTER_OPERATOR to the "
+                               "reviewer's name first.")
+            else:
+                handover.judge(ho_shown[0].id, False, _who)
+
+        elif key == ord("1") and restricted is not None and display_enabled:
+            restricted.start_drawing(1.0, _view["size"])
+            cv2.setMouseCallback(WIN_NAME, _area_mouse)
+            logger.info("Restricted area: click its corners on the picture, Enter to "
+                        "finish, Backspace to take a corner back, Esc to give up. "
+                        "Name and hours can be changed in %s.", cfg.RESTRICTED_AREAS_FILE)
+
+        elif key == ord("2") and handover is not None and display_enabled:
+            if not os.getenv("CROWD_MASTER_OPERATOR", "").strip():
+                logger.warning("Mark a person: set CROWD_MASTER_OPERATOR first. Who "
+                               "marked somebody goes into the record with them.")
+            else:
+                _view["mark"] = True
+                cv2.setMouseCallback(WIN_NAME, _mark_mouse)
+                logger.info("Mark a person: click on them (Esc cancels).")
 
         elif key == ord("j") and journey_tracker is not None:
             _txt = journey_tracker.report(cfg.JOURNEY_REPORT)
@@ -5687,6 +6096,8 @@ def run(cfg: Config):
     except Exception:
         pass
     det_worker.stop()
+    if handover is not None:
+        handover.stop()                  # says goodbye, so nobody reads it as silent
     analytics.stop()
     retrainer.stop()
     learner.stop()

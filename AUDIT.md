@@ -231,7 +231,11 @@ Deliberately not done, and why:
 - **Head detection via a full pose model.** Running `yolov8s-pose` purely to get
   head centres costs ~17–34 ms/frame. Deriving the head from the upper part of
   the body box, or training a dedicated head detector, would reclaim most of it.
-- **Multi-camera.** Single-camera assumptions are baked into `run()`.
+- **Multi-camera — in part, in v3.** Each camera is still its own process with
+  its own `run()`. The cameras of a site now share a folder and hand flagged
+  people to each other ([HANDOVER.md](HANDOVER.md), measured end to end on
+  ChokePoint). There is no single view of all cameras, and counts are not
+  added up across cameras.
 - **WebSocket / event clip recording.** API is still poll-only.
 - **The CNN regressor itself.** Softplus head aside, it needs real labels to be
   worth its inference cost. Left disabled rather than deleted.

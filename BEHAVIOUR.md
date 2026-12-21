@@ -34,16 +34,104 @@ because positions measured then mean nothing (see *Across ten scenes*).
 | `loitering` | one tracked person stays within 1.5 body heights for 60 s | on |
 | `counter_flow` | moving ≥ 120° against a zone's declared direction for 1 s | **silent until a zone is declared one-way** |
 | `tailgating` | two people cross a controlled gate in the same direction within 1 s | **silent until a gate is declared controlled** |
-| `intrusion` | anyone in a restricted zone during restricted hours | **silent until hours are set** |
+| `intrusion` | somebody's feet inside a restricted area, during its hours, for 0.6 s | **silent until an area is drawn (key `1`)** |
+| `left_object` | something the size of a bag, not there before, with nobody by it for 30 s | on |
 
-The last three are meaningless without site knowledge. Counter-flow fires on
-everyone in a two-way space, and tailgating fires on every pair of friends at
-an ordinary door. That is why they stay off until configured.
+Counter-flow, tailgating and intrusion are meaningless without site
+knowledge. Counter-flow fires on everyone in a two-way space, and tailgating
+fires on every pair of friends at an ordinary door. That is why they stay off
+until configured.
+
+A flagged person is also handed to the site's other cameras, which look for
+them ([HANDOVER.md](HANDOVER.md)).
 
 Each event records the measurement that triggered it, for example
 `2.2 body heights/s over 0.5 s`. Events are ordered by strength and kept for
 review. The person's box turns orange on screen, labelled *"running — for
 review"*, and an event clip is saved around it.
+
+---
+
+## Restricted areas
+
+Press `1` and click the corners of the area on the picture, any number of them;
+`Enter` finishes, `Backspace` takes the last corner back, `Esc` gives up. It
+works zoomed in too. The area is saved to `DATA/restricted_areas.json` as
+fractions of the picture, so it survives a change of resolution. Its name and
+hours can be changed there:
+
+```json
+[{"name": "Store room", "points": [[0.52, 0.61], [0.97, 0.61], [0.97, 0.98], [0.52, 0.98]],
+  "closed": ["22:00", "06:00"]}]
+```
+
+`"closed"` is when it is restricted; `["00:00", "00:00"]` (the default) is all
+day. A file that cannot be read stops intrusion with an error in the log; it
+does not quietly become "no restricted areas". On screen
+an area is outlined in red with its name and *RESTRICTED* or *open now*, and
+filled more strongly while somebody is in it.
+
+**Where somebody is is where their feet are,** the middle of the bottom of
+their box. A person standing in front of an area, their body over it in the
+picture, is not in it. They must be in it for 0.6 s, so a box that jumps in
+for a frame or two flags nothing. Areas may overlap; somebody in two is in
+both. Zones restricted in the settings (`CROWD_MASTER_RESTRICTED_ZONES`, the
+old way) are judged the same way, as rectangles.
+
+## Things left behind
+
+The detector cannot simply be asked for "a bag": in the CAVIAR lobby a left
+backpack is 16x22 pixels, and YOLOv8s names it in none of the frames it lies
+there. What a fixed camera can tell at any size is that a piece of the floor
+looks different from before and has stayed that way. Every half second, every
+pixel no person stands on is compared with what that place looked like before. A patch of pixels that took
+on a new look, and kept it, is something that came. It is flagged when:
+
+- it is the size of something carried: 0.15 to 0.65 of the height of the
+  people seen standing near it. A handbag is about 0.15, a large suitcase with
+  its handle up 0.6. This is judged when it is found, and again when it would
+  be flagged, with room to change: the person setting a thing down often hides
+  part of it when it is found, so it may look up to 1.6 times bigger once
+  uncovered (ABODA's instrument case: 0.85). A patch that has grown into a
+  shadow or a moved chair (1.1 to 2.6 body heights in ABODA) is not flagged;
+- somebody was there when it appeared. Nothing walks in by itself: this drops
+  patches of sunlight and a door left open;
+- its outline stands out from the floor more than the floor did from itself;
+- nobody has been standing by it for 30 seconds (`CROWD_MASTER_LEFT_OBJECT_SEC`,
+  after PETS 2006's definition). Somebody walking past does not count as being
+  with it; somebody who stops does;
+- a second detector, on a close-up of it at full resolution, does not say it
+  is a person or a vehicle. Most left things it has no name for; when it says
+  *backpack*, *handbag* or *suitcase*, that goes on the label.
+
+It knows nothing about whose it is. If exactly one person was by it when it
+appeared, that person is handed to the other cameras, with *"was by a
+backpack when it appeared"*; the card says what it is: somebody to check, not
+an owner. On screen the object gets an amber box, *"left backpack - for
+review"*.
+
+**Measured** on ABODA (eleven clips of things left behind: indoors, outdoors,
+at night in colour and infrared, a busy station) and CAVIAR's five left-bag clips, with the app's
+detector and tracker at 8 frames a second. Most of these clips are too short
+for 30 seconds alone, so the limit was set to 10 for them:
+
+- caught: 12 of the 16 things left, 1 to 9 seconds after their time was up.
+  Missed: a black bag in a shadow against a box (alone 10 of its 18 seconds
+  as far as this could tell), a bag at night on infrared, a small red bag in a
+  busy station (the crowd's own changes merge with it into something too big),
+  and CAVIAR's bag left at a chair;
+- other flags in those clips: 32, 30 of them in three ABODA clips: two at
+  night and the busy station. Judging the size again when it would be flagged
+  took this from 37;
+- at 30 seconds, on the five clips long enough for it: 4 of 5 caught, 1 other
+  flag;
+- on 34 minutes of ordinary footage with nothing left (CAVIAR's other clips
+  and the Avenue dataset), at 10 seconds: 4 flags, small patches 0.18 to 0.48
+  body heights that stayed put for 10 to 19 seconds. At 30 seconds there
+  would be fewer; how many was not measured, the clips being too short.
+
+It costs about 8 ms a frame on average, worked out twice a second on a copy
+at most 640 px wide.
 
 ---
 
@@ -312,7 +400,8 @@ heights/s in the first second.
 | `CROWD_MASTER_LOITER_SEC` | `60` | loitering limit |
 | `CROWD_MASTER_ONE_WAY_ZONES` | `{"Corridor B": [1, 0]}` | zone → allowed direction (x, y) |
 | `CROWD_MASTER_CONTROLLED_GATES` | `1,3` | one-at-a-time gates |
-| `CROWD_MASTER_RESTRICTED_ZONES` | `{"Store room": ["22:00", "06:00"]}` | zone → restricted hours |
+| `CROWD_MASTER_RESTRICTED_ZONES` | `{"Store room": ["22:00", "06:00"]}` | zone → restricted hours (areas drawn with `1` are kept in `DATA/restricted_areas.json`) |
+| `CROWD_MASTER_LEFT_OBJECT_SEC` | `30` | how long nobody has been by a thing before it is flagged |
 | `CROWD_MASTER_BEHAVIOUR_CLIP` | `1` | save a clip around each event |
 
 ## Review
@@ -353,10 +442,24 @@ second, as the live app does.
 venv\Scripts\python.exe tests\test_behaviour.py
 ```
 
-41 checks: each flag fires on what it describes and stays quiet on ordinary
-movement; a panning camera raises nothing; a 25-px person is not judged on
+51 checks: each flag fires on what it describes and stays quiet on ordinary
+movement; somebody's feet in a drawn area are flagged after 0.6 s and a body
+in front of it, or a box jumping in for three frames, is not; restricted hours
+are kept; a panning camera raises nothing; a 25-px person is not judged on
 speed; a fall is still caught when the tracker loses the person mid-fall and
 finds them again lying down, and a standing newcomer does not inherit anyone's
 history; a fallen person's twitching is not running; a runner is flagged and a
 walker is not at 25, 8 and 6 frames a second, and a track seen in one frame of four is not judged; a rate too low for a rule is
 reported.
+
+```bash
+venv\Scripts\python.exe -m pytest tests/unit/test_left_objects.py tests/unit/test_zones.py
+```
+
+Things left behind, on scenes drawn by the test: a bag left is flagged once,
+after its time; nothing while somebody stands by it, for something too big,
+for a patch that grows too big before its time is up, for something that
+appeared with nobody near, for a change of light, or while the camera moves;
+the close-up can say *person*, or name the bag. Areas: an L-shaped area, feet
+not the middle of the box, hours across midnight, broken files, drawing with
+the mouse and keys, and the old rectangles.

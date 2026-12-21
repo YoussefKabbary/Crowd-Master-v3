@@ -25,7 +25,8 @@ which is why the output is a queue for a human and not an alarm.
     loitering     one tracked person staying within a small area for long
     counter_flow  moving against the configured direction of a one-way zone
     tailgating    two crossings of a controlled gate within about a second
-    intrusion     presence in a restricted zone during restricted hours
+    intrusion     feet inside a restricted area, during its hours, for over
+                  half a second (zones.py)
 
 Distances are measured in the person's own height, so the same settings mean the
 same thing near the camera and far from it.
@@ -69,6 +70,7 @@ class BehaviourEvent:
     wall_time: str = field(default_factory=lambda: datetime.now().isoformat(timespec="seconds"))
     reviewed: Optional[bool] = None  # True = real, False = false alarm
     operator: str = ""
+    case: str = ""                   # the hand-over case, when other cameras were told
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)
@@ -119,6 +121,9 @@ class BehaviourMonitor:
     COUNTER_MIN_COS = -0.5           # at least 120 degrees from the allowed way
     # tailgating
     TAILGATE_SEC = 1.0
+    # intrusion: in for this long, so a box that jumps over the edge of an
+    # area for one frame does not count (zones.py)
+    INTRUSION_DWELL_SEC = 0.6
     # bookkeeping
     HISTORY_SEC = 90.0
 
@@ -138,12 +143,16 @@ class BehaviourMonitor:
                  restricted_zones: Optional[Dict[str, Tuple[str, str]]] = None,
                  enabled: Sequence[str] = ("running", "fall", "loitering",
                                            "counter_flow", "tailgating", "intrusion"),
-                 logger=None):
+                 areas=None, logger=None):
         self.log = logger
         self.enabled = set(enabled)
         self.one_way = {k: _unit(v) for k, v in (one_way_zones or {}).items()}
         self.controlled_gates = set(int(g) for g in controlled_gates)
+        # Named zones restricted at hours (the older setting, by box centre),
+        # and drawn areas (zones.RestrictedAreas, by where the feet are).
         self.restricted = dict(restricted_zones or {})
+        self.areas = areas
+        self._inside: Dict[Tuple[int, str], float] = {}
         self._hist: Dict[int, deque] = defaultdict(lambda: deque(maxlen=4000))
         self._last_event: Dict[Tuple[int, str], float] = {}
         self._gate_last: Dict[Tuple[int, str], Tuple[float, int]] = {}
@@ -154,6 +163,7 @@ class BehaviourMonitor:
         self._ext_t: Optional[float] = None
         self._csv = Path(data_dir) / "behaviour_events.csv" if data_dir else None
         self.camera = CameraMotion()
+        self.moving = False                      # the view moved at the last frame
         self.frames_camera_moving = 0
         self.frames_seen = 0
         self._times: deque = deque(maxlen=60)   # video time of recent frames
@@ -181,7 +191,8 @@ class BehaviourMonitor:
                crossings: Sequence[Tuple[int, int, str]] = (),
                at: Optional[float] = None,
                clock: Optional[datetime] = None,
-               frame: Optional[np.ndarray] = None) -> List[BehaviourEvent]:
+               frame: Optional[np.ndarray] = None,
+               size: Optional[Tuple[int, int]] = None) -> List[BehaviourEvent]:
         """Feed one frame of tracked boxes. Returns events raised this frame.
 
         Pass the frame itself to have camera motion checked: while the camera
@@ -193,8 +204,11 @@ class BehaviourMonitor:
         """
         t = self.now() if at is None else at
         self.frames_seen += 1
+        if frame is not None:
+            size = (frame.shape[1], frame.shape[0])
         self._check_rate(t)
-        if frame is not None and self.camera.update(frame, boxes, t):
+        self.moving = bool(frame is not None and self.camera.update(frame, boxes, t))
+        if self.moving:
             self.frames_camera_moving += 1
             self._hist.clear()
             return []
@@ -219,7 +233,10 @@ class BehaviourMonitor:
                 hist.append((t, cx, cy, w, h, zone))
                 while hist and t - hist[0][0] > self.HISTORY_SEC:
                     hist.popleft()
-                for _kind, ev in self._check_track(tid, hist, t, frame_id, box, zone, clock):
+                inside = (self.areas.at(box, *size) if self.areas is not None and size
+                          and "intrusion" in self.enabled else [])
+                for _kind, ev in self._check_track(tid, hist, t, frame_id, box, zone, clock,
+                                                   inside):
                     new.append(ev)
         for tid, gate, direction in crossings:
             ev = self._check_gate(int(tid), int(gate), direction, t, frame_id)
@@ -229,6 +246,8 @@ class BehaviourMonitor:
         for tid in [k for k, h in self._hist.items()
                     if k not in live and h and t - h[-1][0] > 5.0]:
             self._hist.pop(tid, None)
+        for key in [k for k in self._inside if k[0] not in live]:
+            self._inside.pop(key)
         for ev in new:
             self._record(ev)
         return new
@@ -265,14 +284,14 @@ class BehaviourMonitor:
             self._hist[tid] = self._hist.pop(best)
 
     # ── detectors ────────────────────────────────────────────
-    def _check_track(self, tid, hist, t, frame_id, box, zone, clock):
-        def emit(kind, severity, evidence):
+    def _check_track(self, tid, hist, t, frame_id, box, zone, clock, inside=()):
+        def emit(kind, severity, evidence, where=None):
             key = (tid, kind)
             if t - self._last_event.get(key, -1e9) < self.COOLDOWN_SEC:
                 return None
             self._last_event[key] = t
             return kind, BehaviourEvent(kind, tid, t, frame_id,
-                                        [float(v) for v in box], zone,
+                                        [float(v) for v in box], zone if where is None else where,
                                         float(min(max(severity, 0.0), 1.0)), evidence)
 
         out = []
@@ -364,13 +383,23 @@ class BehaviourMonitor:
                         if e:
                             out.append(e)
 
-        if "intrusion" in self.enabled and zone in self.restricted:
+        if "intrusion" in self.enabled:
             now = clock or datetime.now()
-            start, end = self.restricted[zone]
-            if _in_hours(now, start, end):
-                e = emit("intrusion", 0.8, f"in {zone} during restricted hours {start}-{end}")
-                if e:
-                    out.append(e)
+            places = []
+            if zone in self.restricted:
+                start, end = self.restricted[zone]
+                places.append((zone, f"{start}-{end}", _in_hours(now, start, end)))
+            places += [(a.name, a.hours(), a.restricted(now)) for a in inside]
+            names = {p[0] for p in places}
+            for key in [k for k in self._inside if k[0] == tid and k[1] not in names]:
+                self._inside.pop(key)                    # out again: the clock starts over
+            for name, hours, closed in places:
+                since = self._inside.setdefault((tid, name), t)
+                if closed and t - since >= self.INTRUSION_DWELL_SEC:
+                    e = emit("intrusion", 0.8, f"in {name} for {t - since:.1f} s, "
+                             f"restricted {hours}", where=name)
+                    if e:
+                        out.append(e)
         return out
 
     def _check_gate(self, tid, gate, direction, t, frame_id) -> Optional[BehaviourEvent]:
@@ -392,6 +421,17 @@ class BehaviourMonitor:
                               f"track {prev[1]}")
 
     # ── queue ────────────────────────────────────────────────
+    def add(self, kind: str, box: Sequence[float], evidence: str, severity: float = 0.6,
+            frame_id: int = 0, track_id: int = -1, zone: str = "",
+            at: Optional[float] = None) -> BehaviourEvent:
+        """An event found by something else (left_objects.py), into the same
+        queue, log and review."""
+        ev = BehaviourEvent(kind, int(track_id), self.now() if at is None else float(at),
+                            int(frame_id), [float(v) for v in box], zone,
+                            float(min(max(severity, 0.0), 1.0)), evidence)
+        self._record(ev)
+        return ev
+
     def _record(self, ev: BehaviourEvent) -> None:
         with self._lock:
             self.queue.append(ev)
