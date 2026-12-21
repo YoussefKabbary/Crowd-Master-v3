@@ -1,12 +1,12 @@
-# Crowd Master v3 — work in progress
+# Crowd Master v3
 
-> **In development.** This is the line after Crowd Master v2.2. The counting,
+> **Finished.** v3 is complete: the line after Crowd Master v2.2. The counting,
 > tracking and speed work is tested and measured (see "Speed" and "Tests").
-> Watchlist matching and behaviour flags are measured on public footage —
-> faces on ChokePoint, appearance on ten public scenes, behaviour against three
-> labelled datasets — but **not yet on any site's own camera**. They propose
+> Watchlist matching, the hand-over between cameras, behaviour flags,
+> restricted areas and things left behind are measured on public footage and
+> research datasets — but **not on any site's own camera**. They propose
 > candidates and flags for a person to review; nothing here is to be acted on
-> alone. For the finished, audited version see
+> alone. The audited v2 line is
 > [Crowd-Intelligence-System](https://github.com/YoussefKabbary/Crowd-Intelligence-System).
 
 Real-time crowd analytics for video files and live cameras: person detection and
@@ -59,7 +59,7 @@ with the optional TensorRT engines (see "Speed").
 was measured on the hardware named beside it; `AUDIT.md` records what was broken
 and how each finding was reproduced.
 
-**v3, in progress (this repository)** — watchlist identity matching (face /
+**v3, finished (this repository)** — watchlist identity matching (face /
 appearance re-identification / clothing), gated on whether a camera's pixels
 actually support the method; search of recorded footage by photo; journeys;
 behaviour flags; and the v2.2 speed work. Face matching is measured on public
@@ -421,7 +421,7 @@ Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 129 unit tests, no GPU, under a minute
+pytest                                   # 130 unit tests, no GPU, under a minute
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
