@@ -134,32 +134,34 @@ check, not an owner. On screen the object gets an amber box, *"left bag - for
 review"*.
 
 **Measured** with the app's detector and tracker at 8 frames a second and the
-close-ups included. *Before* is the first published version of this rule. Most
+close-ups included. *First* is the first published version of this rule,
+*earlier* the one before a review of the code. That review traded a little here
+for cases these clips do not contain: 38 wrong flags instead of 35 in the 104
+minutes at 10 seconds, 5 instead of 4 at 30, and nothing more caught ¹. Most
 clips are too short for 30 seconds alone, so all of them were also run with the
 limit at 10.
 
-| footage | limit | | before | now |
-|---|---|---|---|---|
-| things left behind: ABODA's 11 clips (indoors, outdoors, at night in colour and infrared, a busy station) and CAVIAR's 5; 16 things, 25 minutes | 10 s | caught | 12 of 16 | **13 of 16** |
-| | | other flags | 31 | **14** |
-| | 30 s | caught, of the 5 alone that long | 3 | **4** |
-| | | other flags | 6 | **1** |
-| nothing left: CAVIAR's other clips and the Avenue dataset; 59 clips, 34 minutes | 10 s | flags | 4 | **3** |
-| | 30 s | flags | 1 | **0** |
-| a full bus station waiting room, nothing left (MEVA, camera G331); 6 clips, 30 minutes, looked at while the rule was made | 10 s | flags | 35 | **16** |
-| | 30 s | flags | 9 | **2** |
-| the same room, 3 clips not looked at before the rule was frozen, 15 minutes ¹ | 10 s | flags | 12 | **5** |
-| | 30 s | flags | 6 | **2** |
+| footage | limit | | first | earlier | now |
+|---|---|---|---|---|---|
+| things left behind: ABODA's 11 clips (indoors, outdoors, at night in colour and infrared, a busy station) and CAVIAR's 5; 16 things, 25 minutes | 10 s | caught | 12 of 16 | 13 of 16 | **13 of 16** |
+| | | other flags | 31 | 13 | **14** |
+| | 30 s | caught, of the 5 alone that long | 3 | 4 | **4** |
+| | | other flags | 6 | 1 | **1** |
+| nothing left: CAVIAR's other clips and the Avenue dataset; 59 clips, 34 minutes | 10 s | flags | 4 | 3 | **3** |
+| | 30 s | flags | 1 | 0 | **0** |
+| a full bus station waiting room, nothing left (MEVA, camera G331); 6 clips, 30 minutes, looked at while the rule was made | 10 s | flags | 35 | 14 | **16** |
+| | 30 s | flags | 9 | 2 | **2** |
+| the same room, 3 clips not looked at before the rule was frozen, 15 minutes ² | 10 s | flags | 12 | 5 | **5** |
+| | 30 s | flags | 6 | 1 | **2** |
 
-¹ As it was frozen, the rule raised 7 and 1 there. The parts about daylight that
+¹ The cases: two things in one light, a bag taken away in it, a bag set down in
+a shadow that had stayed, a thing set down in passing behind the people. All are
+fixed and have tests. The added wrong flags in the waiting room are somebody the
+detector never saw, who sat for over a minute, became the place, and got up.
+
+² As it was frozen, the rule raised 7 and 1 there. The parts about daylight that
 creeps and about edges in more light were added after that, from another
-recording of the same room, and brought it to 5 and 1. A review of the code then
-found cases these clips do not contain: two things in one light, a bag taken
-away in it, a bag set down in a shadow that had stayed, a thing set down in
-passing behind the people. All are fixed and have tests. They caught no more
-here, and cost 3 more wrong flags in the 104 minutes at 10 seconds and 1 more
-at 30: somebody the detector never saw sat for over a minute, became the place,
-and got up.
+recording of the same room, and brought it to 5 and 1.
 
 - Missed: a black bag in a shadow against a box, a small red bag in the busy
   station (the crowd's own changes merge with it into something too big) and
@@ -180,20 +182,23 @@ and got up.
 
 Known limits:
 
+- **the rule is young.** It has some thirty thresholds, set by hand on 16 left
+  things, and the only footage it had not seen is 15 minutes of one room. Count
+  its flags on your own camera for a day before you rely on it;
 - a companion who already sat there is not counted as being with it, so a bag
   left *with* somebody is flagged like a bag left behind;
 - what was there when the camera started, and never moved, is the place;
 - an evenly grey thing on an evenly grey floor can look like a shadow on it, and
-  light that falls on the thing itself can still hide it, a pale one most of all;
+  light that falls on the thing itself can still hide it, a pale one most of
+  all. What light hides for 4 seconds is forgotten, and nobody is told;
 - a patch of sun with a sharp edge of its own, on a chair or anything else
   uneven, while somebody is there, can be flagged;
 - a thing smaller than 6 pixels on the 640 px copy is not seen.
 
-It costs 2.7 ms a frame on average on CAVIAR's 384x288 and 22 ms on ABODA's busy
-station at 640x480, at 8 frames a second: it is worked out twice a second, on a
-copy at most 640 px wide. Measured while the laptop was short of memory; the
-version before the review took 2.6 and 18 ms in the same run, and 2.4 and 11 ms
-when it was not.
+It costs 2.0-2.9 ms a frame on average on CAVIAR's 384x288 and 20-21 ms on ABODA's
+busy station at 640x480, at 8 frames a second: it is worked out twice a second,
+on a copy at most 640 px wide. Three rounds with nothing else running; the
+version before the review, in turn with it, took 2.0-2.3 and 16-18 ms.
 
 ---
 

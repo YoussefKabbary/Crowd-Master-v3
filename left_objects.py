@@ -151,8 +151,10 @@ class LeftObjects:
 
     # ── state ────────────────────────────────────────────────
     def reset(self) -> None:
-        """Forget what the place looks like (the view changed, or time did)."""
+        """Forget what the place looks like, and where people stood in it: time
+        jumped, and what comes next may be another view."""
         self._was = None
+        self._people.clear()
         self._t_start: Optional[float] = None
         self._t_last = -1e9
         self._seen.clear()

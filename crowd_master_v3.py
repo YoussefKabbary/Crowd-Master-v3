@@ -634,10 +634,9 @@ class Config:
     # ── Network input size ───────────────────────────────────
     # Both networks get the frame as the camera gave it, letterboxed to this
     # size (aspect kept). It used to be shrunk to INFER_W first and to this size
-    # after that: the same input, less left of anybody small in it. A man
-    # sitting in a station waiting room, 270 px tall in a 1080p picture, was
-    # found in 16% of the pictures that way and in 96% from the frame itself
-    # (tools/measure_input_frame.py compares the two on any clip).
+    # after that: the same input, less left of anybody small in it. Of the heads
+    # of spectators across a street, 58% were found that way and 86% from the
+    # frame itself (tools/measure_input_frame.py compares the two on any clip).
     # Before this was passed, ultralytics silently used its default of 640.
     # Measured from the 960 px copy, with tools/bench_speed.py (body+head,
     # conf 0.25, 300 frames):
@@ -1254,6 +1253,8 @@ class DetectionResult:
         self.density_est    = 0
         self.avg_conf       = 0.0
         self.adaptive_conf  = 0.25
+        self.input_px       = 0        # the network input, where it is below the one asked for
+        self.gpu_memory_low = False    # and whether the card's memory is why
         self.entry_count    = 0
         self.exit_count     = 0
         self.forecasts      = {5: 0, 30: 0, 60: 0, 300: 0}
@@ -1770,10 +1771,13 @@ class HeadDetector:
     def detect(self, frame_bgr: np.ndarray, use_tta: bool = False,
                imgsz: Optional[int] = None,
                scale: Tuple[float, float] = (1.0, 1.0)) -> Tuple[List[Tuple[int,int]], int]:
-        """Head centres for this frame. imgsz overrides the network input size
-        given at construction (the detection worker adapts it to load). scale:
-        pixels of this frame to one of the answer's. Heads are followed in the
-        answer's coordinates, and _MATCH_DIST is a distance in those."""
+        """Head centres for this frame, and how many. imgsz overrides the network
+        input size given at construction (the detection worker adapts it to load).
+
+        Two systems of coordinates come out of one call. The centres are this
+        frame's divided by scale: the shrunk picture the app counts on. They are
+        followed there, and _MATCH_DIST is a distance there. last_pose stays in
+        this frame's own pixels, because a face is read off the full picture."""
         raw = self._detect_raw(frame_bgr, imgsz)
         if use_tta:
             w   = frame_bgr.shape[1]
@@ -2524,7 +2528,7 @@ class DetectionWorker(threading.Thread):
                     time.sleep(0.5)
 
     # After the card ran out of memory: no larger than this, until then.
-    MEMORY_HOLD_SEC = 600.0
+    MEMORY_HOLD_SEC = max(0.0, float(os.getenv("CROWD_MASTER_MEMORY_HOLD_SEC", "600")))
     _imgsz_cap, _cap_until = 0, 0.0
 
     def _shrink_for_memory(self) -> None:
@@ -2958,6 +2962,8 @@ class DetectionWorker(threading.Thread):
                 density_est    = dens,
                 avg_conf       = fconf,
                 adaptive_conf  = conf,
+                input_px       = self._imgsz if self._imgsz < int(self.cfg.IMGSZ) else 0,
+                gpu_memory_low = time.monotonic() < self._cap_until,
                 cnn_count      = cnn_c,
                 online_loss    = self.learner.last_loss,
                 online_updates = self.learner.updates,
@@ -4487,6 +4493,13 @@ class HudRenderer:
                 ("Enhance",    "on" if enhance_mode else "off", self.C_LABEL),
             ]),
         ]
+        # A smaller network input finds fewer small people. Say so, and say when
+        # it is the card's memory: that lasts minutes, and somebody can close
+        # another program.
+        if getattr(snap, "input_px", 0):
+            low = getattr(snap, "gpu_memory_low", False)
+            sections[-1][1].append(("GPU memory low" if low else "Input size", f"{snap.input_px} px",
+                                    self.C_WARN if low else self.C_LABEL))
 
         # ★ v3: identity, shown only when it is actually running. The first row
         # is the important one: it names the strongest method the pixels
@@ -4974,10 +4987,12 @@ def draw_controls_overlay(frame: np.ndarray, cfg: Config, player, gate_mgr: Gate
 
     left = [("Q", "quit"), ("P", "pause"), ("S", "snapshot"), ("+/-", "speed"),
             ("[ ]", "zoom"), ("WAD", "pan"), ("R", "reset view"),
-            ("Y", "yes / confirm"), ("U", "no / reject"), ("1", "restrict area")]
+            ("Y", "yes / confirm"), ("U", "no / reject"), ("0", "false alarm"),
+            ("1", "restrict area")]
     right = [("B", "boxes"), ("H", "heads"), ("N", "stats"), ("Z", "zones"),
              ("M", "heatmap"), ("G", "gate draw"), ("O", "detection"),
-             ("L", "hide alert"), ("J", "journeys"), ("2", "mark person")]
+             ("L", "hide alert"), ("J", "journeys"), (". ,", "seek 5 s"),
+             ("2", "mark person")]
     flags = [("Box", show_boxes), ("Head", show_heads), ("Stat", show_stats),
              ("Zone", show_zones), ("Heat", show_heatmap), ("Enh", enhance_mode)]
 

@@ -402,6 +402,38 @@ def test_a_number_waits_for_its_turn_and_an_alarm_does_not(panel):
     assert panel.show(0.1, final_count=7, status="CROWDED") == 7
 
 
+def test_the_panel_says_when_the_networks_get_less(cm, monkeypatch):
+    # The log said it and the screen did not: ten minutes at a smaller size, unseen.
+    said = []
+
+    class Pen:
+        def __init__(self, image):
+            pass
+
+        def text(self, xy, words, **kw):
+            said.append(words)
+
+        def textlength(self, words, **kw):
+            return 10
+
+        def line(self, *a, **kw):
+            pass
+        rectangle = line
+    from PIL import ImageDraw
+    monkeypatch.setattr(ImageDraw, "Draw", Pen)
+    gates = SimpleNamespace(gates=[], total_entry=0, total_exit=0)
+
+    def panel_of(**change):
+        said.clear()
+        snap = cm.DetectionResult().snapshot()
+        vars(snap).update(change)
+        assert cm.HudRenderer().render(snap, gates, "", False, 1.0) is not None
+        return set(said)
+    assert not {"Input size", "GPU memory low"} & panel_of()
+    assert {"Input size", "480 px"} <= panel_of(input_px=480)
+    assert {"GPU memory low", "512 px"} <= panel_of(input_px=512, gpu_memory_low=True)
+
+
 def test_the_panel_catches_up_when_the_picture_stands_still(panel):
     # Paused just after somebody crossed: nothing drew the panel again.
     panel.show()

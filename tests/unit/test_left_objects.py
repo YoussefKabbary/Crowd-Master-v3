@@ -193,6 +193,15 @@ def test_whoever_brought_it_is_with_it():
     assert flags == [] and len(m.objects) == 1
 
 
+def test_after_a_jump_nobody_is_remembered():
+    # The size of things is judged by the people seen near them. After a seek the
+    # picture may show another place, or the same one from closer.
+    _, m = story(seconds=20)
+    assert m._people and m.objects
+    m.reset()
+    assert not m._people and not m._seen and not m.objects
+
+
 def test_a_shadow_is_not_a_thing():
     # The same place in the same story, but only darker: 0.6 of what it was.
     flags, m = story(things=(), shade=(13.0, BAG, 0.6))

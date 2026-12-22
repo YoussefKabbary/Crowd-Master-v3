@@ -13,9 +13,12 @@ Real-time crowd analytics for video files and live cameras: person detection and
 tracking, gate (door) entry/exit counting, per-zone occupancy, heatmaps, anomaly
 alerts with saved video clips, and a per-session PDF/CSV report.
 
-Built on YOLOv8 (detection + pose) with ByteTrack, PyTorch and OpenCV. The whole
-detection pass takes about 30 ms per frame on a laptop RTX 3050, and about 20 ms
-with the optional TensorRT engines (see "Speed").
+Built on YOLOv8 (detection + pose) with ByteTrack, PyTorch and OpenCV. On a laptop
+RTX 3050, finding and following the people takes about 30 ms a frame, and about
+20 ms with the optional TensorRT engines. The whole app, live, with identity,
+behaviour flags and left objects on and the picture drawn, examined 5 to 24
+frames a second on the same laptop, by the scene and by how much memory other
+programs left it (see "Speed").
 
 ![Crowd Master running](docs/screenshot.jpg)
 
@@ -51,12 +54,13 @@ Fifteen things: eight that are new in v3, and the seven of v1 and v2.
    and out by which, for everybody the tracker could follow.
 3. **Search by photo.** Everybody in a recording, ranked by resemblance to one
    picture, with the times.
-4. **Face matching** from 30 px between the eyes. Below that it declines
-   instead of guessing.
+4. **Face matching** from 30 px between the eyes, for the alarm and the search
+   alike. Below that it declines instead of guessing.
 5. **Behaviour flags.** Running, falls, loitering, walking against the flow,
    tailgating: movement only, for a person to review
    ([BEHAVIOUR.md](BEHAVIOUR.md)).
-6. **Restricted areas**, drawn on the picture, with hours.
+6. **Restricted areas**, drawn on the picture, with hours. Whoever steps in is
+   flagged for review.
 7. **Hand-over between cameras.** Somebody flagged at one camera is looked for
    at the next ([HANDOVER.md](HANDOVER.md)).
 8. **Things left behind.** Something set down that nobody has been by for 30
@@ -187,6 +191,7 @@ behaviour flags' in [BEHAVIOUR.md](BEHAVIOUR.md), the hand-over's in
 | `CROWD_MASTER_DEVICE` | auto | `cuda` \| `cpu` |
 | `CROWD_MASTER_IMGSZ` | `640` | network input size; `960` = crowd mode (see "Speed") |
 | `CROWD_MASTER_TARGET_FPS` | `10` | the input size steps down when the two networks alone cannot run 80% of this many times a second; `0` = it never changes |
+| `CROWD_MASTER_MEMORY_HOLD_SEC` | `600` | after the card ran out of memory, how long the input stays smaller; the panel shows *GPU memory low* meanwhile |
 | `CROWD_MASTER_TRT` | `1` | use TensorRT engines when present (see "Speed") |
 | `CROWD_MASTER_FP16` | `0` | FP16 for the PyTorch models; measured no faster, so off |
 | `CROWD_MASTER_BODY_MODEL` | `yolov8s.pt` | body detector weights |
@@ -244,6 +249,13 @@ measured again with it. To try it: `CROWD_MASTER_BODY_MODEL=yolo26s.pt`.
 
 ### Speed
 
+**The floor, not the ceiling.** Every speed in this file comes from one mid-range
+laptop: an RTX 3050 with 4 GB, an i5-11400H and 8 GB of memory, most of it in use
+by other programs. Stronger hardware has room to raise them: more frames examined
+a second, a shorter delay, and a larger network input, which finds more of the
+people far away (not measured here). What no computer changes is the camera: a
+face still needs its 30 px between the eyes.
+
 The detection changes from Crowd Master v2.2, ported here:
 
 - **Input size and precision are what the app says they are.** Earlier builds
@@ -253,9 +265,9 @@ The detection changes from Crowd Master v2.2, ported here:
   steadier worst case.
 - **The networks get the frame itself.** Each frame used to be shrunk to 960 px
   first, and the networks shrink what they get to 640 px once more. Shrunk
-  twice, small and seated people blur away: one man on a bench, seen from
-  behind, was found in 16% of the pictures, and now in 96%. Same networks,
-  same size, no slower; the table is below.
+  twice, small people blur away: of the heads of spectators across a street,
+  58% were found, and now 86%. Same networks, same size, no slower; the tables
+  are below.
 - **What needs only the picture is worked out beside the networks.** Did the view
   itself move, and what colour is the light: both used to wait until the people
   were found. On a thread of their own, and with the heat map on a quarter-size
@@ -273,7 +285,10 @@ The detection changes from Crowd Master v2.2, ported here:
   the whole pass, which since v3 also holds identity, behaviour and left
   objects, it took the input from 640 to 320 px within 15 seconds on this
   laptop. Half the people were lost, and it was no faster: a smaller input
-  makes only the networks faster.
+  makes only the networks faster. From 40 people in view the picture is also
+  read in tiles, and with **T** mirrored as well. The size then stays where it
+  is: the networks share the card with those passes, so their time says nothing
+  about it. The panel shows the size whenever it is below the one asked for.
 - **Aspect ratio kept**; 4:3 and portrait video are no longer squashed.
 - **Drift score bounded** to [0, 1]; an empty room used to show values like 176666.
 - **TensorRT** (optional, NVIDIA): `pip install "tensorrt-cu13==10.16.1.11"`
@@ -281,8 +296,8 @@ The detection changes from Crowd Master v2.2, ported here:
   The app uses the engines on its own and falls back to the `.pt` if an engine
   does not load. TensorRT 11 builds FP16 only through `nvidia-modelopt`, so use 10.x.
 
-Whole detection pass (`tools/profile_worker.py`, 400 frames, RTX 3050 laptop,
-run back to back):
+The detection pass alone, without identity, behaviour, left objects or display
+(`tools/profile_worker.py`, 400 frames, RTX 3050 laptop, run back to back):
 
 | Clip | v3 before | v3 now, PyTorch | v3 now, TensorRT |
 |---|---|---|---|
@@ -495,7 +510,7 @@ Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 166 unit tests, no GPU, about a minute
+pytest                                   # 168 unit tests, no GPU, about a minute
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
