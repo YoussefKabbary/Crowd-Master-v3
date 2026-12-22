@@ -118,7 +118,7 @@ says which).
 
 ## How a look-alike is chosen
 
-1. Everybody in view who is at least 48 px tall and not more than a third
+1. Everybody in view who is at least 48 px tall and not more than about a third
    hidden behind somebody else is looked at, up to four times a second each: one
    look a frame, three while somebody is being looked for. A look is one set of
    numbers; the last 12 are averaged. Nobody is compared on fewer than 4.

@@ -1,8 +1,15 @@
 """The logic around the networks: sizes, NMS, fusion, adaptive settings."""
+import queue
+import threading
+import time
 from collections import deque
+from types import SimpleNamespace
 
+import cv2
 import numpy as np
 import pytest
+import torch
+from ultralytics.engine.results import Boxes
 
 
 # ── yolo_kw / infer_size ────────────────────────────────────────────
@@ -106,20 +113,20 @@ def worker(cm):
     w.cfg = cm.Config()
     w.cfg.IMGSZ, w.cfg.IMGSZ_MIN, w.cfg.TARGET_FPS = 960, 320, 25
     w._imgsz = 960
-    w._plain_ms = deque(maxlen=8)
+    w._net_ms = deque(maxlen=8)
     return w
 
 
 def feed(worker, ms, n=8):
     for _ in range(n):
-        worker._plain_ms.append(ms)
+        worker._net_ms.append(ms)
     worker._adapt_imgsz()
 
 
-def test_slow_frames_step_the_network_down(worker):
+def test_a_slow_network_is_stepped_down(worker):
     feed(worker, 60.0)                 # 16.7 fps < 0.8 * 25
     assert worker._imgsz == 928
-    assert len(worker._plain_ms) == 0  # the new size is judged on its own frames
+    assert len(worker._net_ms) == 0  # the new size is judged on its own frames
 
 
 def test_no_change_until_the_window_is_full(worker):
@@ -127,7 +134,7 @@ def test_no_change_until_the_window_is_full(worker):
     assert worker._imgsz == 960
 
 
-def test_fast_frames_step_back_up_but_not_past_imgsz(worker):
+def test_a_fast_network_steps_back_up_but_not_past_imgsz(worker):
     worker._imgsz = 640
     feed(worker, 20.0)                 # 50 fps
     assert worker._imgsz == 704
@@ -146,6 +153,126 @@ def test_target_fps_zero_disables_it(worker):
     worker.cfg.TARGET_FPS = 0
     feed(worker, 500.0)
     assert worker._imgsz == 960
+
+
+def test_after_the_card_ran_out_of_memory_it_stays_smaller_for_a_while(worker, cm, monkeypatch):
+    # The networks are fast enough for the full size, so it was back at the
+    # size that had just failed within two seconds.
+    now = [1000.0]
+    monkeypatch.setattr(cm.time, "monotonic", lambda: now[0])
+    worker._shrink_for_memory()
+    assert worker._imgsz == 832
+    for _ in range(5):
+        feed(worker, 20.0)
+    assert worker._imgsz == 832
+    feed(worker, 60.0)                 # it still steps down, and back up to there
+    assert worker._imgsz == 800
+    feed(worker, 20.0)
+    assert worker._imgsz == 832
+    now[0] += worker.MEMORY_HOLD_SEC + 1
+    feed(worker, 20.0)
+    assert worker._imgsz == 896
+
+
+# ── What the networks are given, and what the size is judged by ─────
+class FakeBody:
+    """Stands in for the tracked model: one person, id 7, in the coordinates
+    of whatever picture it is handed."""
+
+    def __init__(self, ms=10.0):
+        self.ms, self.seen = ms, []
+        self.callbacks = {"on_predict_postprocess_end": []}
+
+    def track(self, frame, **kw):
+        self.seen.append((frame.shape[:2], kw["imgsz"]))
+        h, w = frame.shape[:2]
+        box = [0.25 * w, 0.20 * h, 0.35 * w, 0.80 * h]
+        det = SimpleNamespace(boxes=Boxes(torch.tensor([[v + 4 for v in box] + [0.9, 0.0]]), (h, w)))
+        for f in self.callbacks["on_predict_postprocess_end"]:
+            f(SimpleNamespace(results=[det]))
+        return [SimpleNamespace(boxes=Boxes(torch.tensor([box + [7.0, 0.9, 0.0]]), (h, w)),
+                                speed={"preprocess": 1.0, "inference": self.ms, "postprocess": 1.0})]
+
+
+class FakeHead:
+    last_pose, last_ms = None, 5.0
+
+    def __init__(self):
+        self.seen, self._tracks = [], []
+
+    def detect(self, frame, use_tta=False, imgsz=None, scale=(1.0, 1.0)):
+        self.seen.append((frame.shape[:2], imgsz, scale))
+        return [], 0
+
+
+@pytest.fixture
+def whole(cm):
+    """A real DetectionWorker around two stand-ins for the networks."""
+    cfg = cm.Config()
+    cfg.IMGSZ, cfg.IMGSZ_MIN, cfg.TARGET_FPS, cfg.USE_SLICED = 640, 320, 25, False
+    return cm.DetectionWorker(
+        queue.Queue(1), cm.DetectionResult(), FakeBody(), FakeHead(),
+        cm.DetectionFusion(cfg.FUSION_DIST), cm.SlicedInference(),
+        cm.DensityEstimator(cfg.CROWD_THRESHOLD), cm.AdaptiveConfidence(cfg.BODY_CONF_BASE),
+        cm.GateManager(cfg), cm.NullOnlineLearner(), cfg, 1080)
+
+
+FRAME = np.zeros((1080, 1920, 3), np.uint8)
+
+
+def test_both_networks_get_the_frame_as_the_camera_gave_it(whole):
+    # Both used to get it shrunk to 960 px and shrank that again: a man on a
+    # bench, seen from behind, was found in 16% of the pictures instead of 96%.
+    whole._process(0, FRAME)
+    assert whole.body_yolo.seen == [((1080, 1920), 640)]
+    assert whole.head_det.seen == [((1080, 1920), 640, (2.0, 2.0))]
+
+
+def test_a_person_is_where_the_network_saw_them(whole):
+    whole._process(0, FRAME)
+    box = [0.25 * 1920, 0.20 * 1080, 0.35 * 1920, 0.80 * 1080]
+    assert np.allclose(whole.result.body_boxes[0], box, atol=0.01)
+    assert whole.result.body_ids.tolist() == [7]
+    drawn = whole.result.detections_since(0)[0]["boxes"][0]     # the detector's own box
+    assert np.allclose(drawn, [v + 4 for v in box], atol=0.01)
+
+
+def test_identity_gets_people_and_poses_in_the_same_picture(whole):
+    pose, got = (np.zeros((1, 4)), np.zeros((1, 17, 2)), None), {}
+    whole.head_det.last_pose = pose                       # in the frame it was given: the whole one
+    whole.identity_sup = SimpleNamespace(process=lambda f, bo, ids, **k: got.update(k, frame=f, bo=bo) or {})
+    whole._process(0, FRAME)
+    assert got["frame"] is FRAME and got["pose"] is pose and "pose_scale" not in got
+    assert np.allclose(got["bo"][0], [0.25 * 1920, 0.20 * 1080, 0.35 * 1920, 0.80 * 1080], atol=0.01)
+
+
+def test_a_head_detector_that_does_not_time_itself(whole):
+    # tests/measure_accuracy.py --no-heads runs the worker with such a one.
+    whole.head_det = SimpleNamespace(detect=lambda *a, **k: ([], 0), _tracks=[])
+    whole._process(0, FRAME)
+    assert whole.result.body_ids.tolist() == [7] and list(whole._net_ms) == [10.0]
+
+
+def test_other_work_in_a_pass_does_not_shrink_the_network(whole):
+    # Identity, behaviour and left objects share the pass. On a busy laptop
+    # they took the input from 640 to 320 px in ten seconds, for no speed.
+    whole.identity_sup = SimpleNamespace(process=lambda *a, **k: time.sleep(0.06) or {})
+    for i in range(10):
+        whole._process(i, FRAME)
+    assert np.mean(list(whole._infer_times)) > 55 and whole._imgsz == 640
+
+
+def test_a_slow_network_does_shrink_it(whole):
+    whole.body_yolo.ms = 100.0
+    for i in range(9):
+        whole._process(i, FRAME)
+    assert whole._imgsz == 608 and whole.body_yolo.seen[-1][1] == 608
+
+
+def test_the_time_of_the_network_alone(cm):
+    assert cm.network_ms([SimpleNamespace(speed={"inference": 12.5})]) == 12.5
+    for unknown in ([], None, [SimpleNamespace()], [SimpleNamespace(speed={"inference": None})]):
+        assert cm.network_ms(unknown) == 0.0
 
 
 # ── Head tracker (no model: detections are injected) ────────────────
@@ -177,3 +304,110 @@ def test_a_moving_head_keeps_one_track(heads):
     heads.frames = [[(100 + 10 * i, 100, 0.9)] for i in range(10)]
     counts = [heads.detect(None)[1] for _ in range(10)]
     assert max(counts) == 1
+
+
+def test_heads_are_followed_in_the_shrunk_coordinates(heads):
+    # 80 px a frame on a 1920 px picture is 40 of the 960 px one: within reach.
+    heads.frames = [[(100 + 80 * i, 200, 0.9)] for i in range(4)]
+    out = [heads.detect(None, scale=(2.0, 2.0)) for _ in range(4)]
+    assert out[0] == ([(50, 100)], 1) and max(n for _, n in out) == 1
+
+
+# ── What is worked out beside the networks, and the heat map ─────────
+def test_what_needs_only_the_picture_is_ready_when_its_stage_starts(whole):
+    calls = []
+
+    def note(what, back=None):
+        def go(*a, **k):
+            calls.append((what, threading.current_thread().name.split("_")[0]))
+            return back
+        return go
+    whole.behaviour = SimpleNamespace(
+        camera=SimpleNamespace(look=note("motion")), set_time=lambda t: None, update=note("behaviour", []),
+        stats=lambda: {"counts": {}}, flagged_tracks=dict, queue=[])
+    whole.identity_sup = SimpleNamespace(look=note("colours"), process=note("identity", {}))
+    whole._process(0, FRAME)
+    assert [c[0] for c in calls] == ["motion", "colours", "identity", "behaviour"]
+    assert calls[0][1] == calls[1][1] == "Look" and "Look" not in (calls[2][1], calls[3][1])
+
+
+def test_a_look_ahead_that_fails_does_not_stop_the_pass(whole):
+    whole.identity_sup = SimpleNamespace(process=lambda *a, **k: {})        # and nothing to look with
+    whole._process(0, FRAME)
+    assert whole.result.body_ids.tolist() == [7]
+
+
+def test_the_view_moves_or_not_whether_looked_at_ahead_or_not():
+    from behaviour import CameraMotion
+    rng = np.random.default_rng(3)
+    street = cv2.GaussianBlur(rng.integers(0, 255, (400, 900, 3), np.uint8), (0, 0), 2)
+    at = [0] * 6 + [12 * k for k in range(1, 9)] + [96] * 12                # still, a pan, still again
+    pictures = [street[20:380, x:x + 640].copy() for x in at]
+    plain, ahead, said = CameraMotion(), CameraMotion(), []
+    for k, pic in enumerate(pictures):
+        t, box = k * 0.1, [[100 + 9 * k, 60, 170 + 9 * k, 300]]             # somebody walking through it
+        ahead.look(pic, t)
+        said.append(plain.update(pic, box, t))
+        assert ahead.update(pic, box, t) == said[-1] and ahead.last_shift == plain.last_shift
+    assert said[:6] == [False] * 6 and said[7:14] == [True] * 7 and not said[-1]
+    ahead.look(pictures[0], 9.0)                                            # another picture came instead
+    assert ahead.update(pictures[-1], box, 9.0) == plain.update(pictures[-1], box, 9.0)
+    assert ahead.last_shift == plain.last_shift
+
+
+def test_the_colours_of_a_picture_are_worked_out_once(monkeypatch):
+    import identity
+    made = []
+    monkeypatch.setattr(identity, "_SceneStats", lambda f: made.append(f) or SimpleNamespace(gains=lambda b: None))
+    clothing = identity.ClothingBackend()
+    clothing.look(FRAME)
+    clothing.gains(FRAME, [0, 0, 9, 9])
+    clothing.gains(FRAME, [9, 9, 20, 20])
+    assert len(made) == 1
+    clothing.gains(FRAME.copy(), [0, 0, 9, 9])
+    assert len(made) == 2
+
+
+def test_the_heat_is_where_the_people_are(cm):
+    heat = cm.CrowdHeatmap(1920, 1080, 0.96, 69)
+    for _ in range(5):
+        heat.update([(480, 270), (1919, 1079), (0, 0)])                     # and right in the corners
+    out = heat.render(np.zeros((1080, 1920, 3), np.uint8))
+    ys, xs = np.nonzero(out[100:500, 200:900].max(axis=2) > 0)
+    assert abs(xs.mean() + 200 - 480) < 4 and abs(ys.mean() + 100 - 270) < 4
+    assert 80 < xs.max() - xs.min() < 140                                   # about the radius each way
+    assert heat.render(np.zeros((1440, 2560, 3), np.uint8)).shape == (1440, 2560, 3)
+
+
+# ── The stats panel: drawn four times a second, not at every change ──
+@pytest.fixture
+def panel(cm, monkeypatch):
+    now, hud = [100.0], cm.HudRenderer()
+    monkeypatch.setattr(cm.time, "monotonic", lambda: now[0])
+    hud._draw = lambda snap, *a: ("panel", snap.final_count)
+    snap = SimpleNamespace(final_count=4, drift_score=0.0, status="NORMAL", crowd_thr=15, anomalies=[])
+
+    def show(wait=0.0, **change):
+        now[0] += wait
+        vars(snap).update(change)
+        return hud.render(snap, None, "", False, 1.0)[1]
+    return SimpleNamespace(show=show, hud=hud, now=now)
+
+
+def test_a_number_waits_for_its_turn_and_an_alarm_does_not(panel):
+    assert panel.show() == 4
+    assert panel.show(0.1, final_count=5) == 4
+    assert panel.show(0.2) == 5
+    assert panel.show(0.1, final_count=6, anomalies=["RUNNING"]) == 6      # may last one tick
+    assert panel.show(0.1, final_count=7, status="CROWDED") == 7
+
+
+def test_the_panel_catches_up_when_the_picture_stands_still(panel):
+    # Paused just after somebody crossed: nothing drew the panel again.
+    panel.show()
+    panel.show(0.1, final_count=5)
+    assert not panel.hud.behind()          # frames may still be coming
+    panel.now[0] += 0.5
+    assert panel.hud.behind() and panel.show() == 5
+    panel.now[0] += 5.0
+    assert not panel.hud.behind()          # once is enough

@@ -41,6 +41,10 @@
 ║    +/-  speed   V/C volume up/down   ]/[ zoom                       ║
 ║    S  save snapshot     WAD + arrow keys pan (down = down arrow)    ║
 ║    .  seek+5s   ,  seek-5s   (audio starts automatically)           ║
+║    K  this list on screen    J  write the journey report now         ║
+║    Y yes  U not them  L hide   (the candidate or card on screen)     ║
+║    1  draw a restricted area    2  mark a person for other cameras   ║
+║    0  the flag was a false alarm: stop looking on every camera       ║
 ╚══════════════════════════════════════════════════════════════════════╝
 """
 
@@ -365,9 +369,11 @@ class Config:
                             str(Path(__file__).resolve().parent / "trackers" / "bytetrack-gaps.yaml"))
 
     # ── Inference resolution ────────────────────────────────────
-    # INFER_W is the long side of the frame the detector works on; the short
-    # side follows the video's aspect ratio (see infer_size). INFER_H is the
-    # 16:9 value, kept for callers that still set it.
+    # INFER_W is the long side of the copy that a pass works in: the extra
+    # recall passes, the density map and following heads. The short side follows
+    # the video's aspect ratio (see infer_size). The two networks get the frame
+    # itself (see IMGSZ). INFER_H is the 16:9 value, kept for callers that still
+    # set it.
     INFER_W      = 960
     INFER_H      = 540
     DETECT_EVERY = 1         # ★ FIX: was 3 → faster detection per frame
@@ -626,10 +632,15 @@ class Config:
     USE_FP16 = (DEVICE == "cuda") and (os.getenv("CROWD_MASTER_FP16", "0") == "1")
 
     # ── Network input size ───────────────────────────────────
-    # Frames are resized so their long side is INFER_W (960x540 for 16:9,
-    # aspect kept) for tracking, then letterboxed to this size for the network. Before this
-    # was passed, ultralytics silently used its default of 640.
-    # Measured with tools/bench_speed.py (body+head, conf 0.25, 300 frames):
+    # Both networks get the frame as the camera gave it, letterboxed to this
+    # size (aspect kept). It used to be shrunk to INFER_W first and to this size
+    # after that: the same input, less left of anybody small in it. A man
+    # sitting in a station waiting room, 270 px tall in a 1080p picture, was
+    # found in 16% of the pictures that way and in 96% from the frame itself
+    # (tools/measure_input_frame.py compares the two on any clip).
+    # Before this was passed, ultralytics silently used its default of 640.
+    # Measured from the 960 px copy, with tools/bench_speed.py (body+head,
+    # conf 0.25, 300 frames):
     #   glasgow  20 people/frame:  640 -> 19.7 found, 35.5 ms   960 -> 22.2, 44.0 ms
     #   shibuya  sparse, distant:  640 ->  3.6 found, 30.1 ms   960 ->  5.6, 41.7 ms
     # Whole detection pass (tools/profile_worker.py, 400 frames, all versions
@@ -646,16 +657,21 @@ class Config:
     IMGSZ = int(os.getenv("CROWD_MASTER_IMGSZ", "640"))
 
     # ── Adaptive network size ─────────────────────────────────
-    # When detection cannot keep up with TARGET_FPS, the network input size
-    # steps down from IMGSZ (32 px at a time, never below IMGSZ_MIN) and climbs
-    # back when there is headroom. 0 disables it.
+    # When the two networks alone cannot run TARGET_FPS times a second, their
+    # input size steps down from IMGSZ (32 px at a time, never below IMGSZ_MIN)
+    # and climbs back when there is headroom. 0 disables it.
     # This used to shrink the *frame* instead, while the network letterboxed it
     # back up to its fixed input size: compute stayed the same and only detail
     # was lost (measured: the frame fell to 320x180 and was upscaled to 960).
     # It also judged speed by how often frames arrived, so a 15 fps camera was
-    # read as "too slow" and walked the size to the floor. It now judges the
-    # time detection itself takes.
-    TARGET_FPS       = int(os.getenv("CROWD_MASTER_TARGET_FPS", "25"))
+    # read as "too slow" and walked the size to the floor. Then it judged the
+    # whole detection pass, which since v3 includes identity, behaviour and
+    # things left behind: every default run fell to the floor within 15 s, half
+    # the people were lost (10 a frame to 5), and it was no faster for it,
+    # because a smaller input makes only the networks faster. It now judges
+    # those alone. 10, with the step down at 80% of it: 8 a second is the rate
+    # the behaviour and left-object figures were measured at.
+    TARGET_FPS       = int(os.getenv("CROWD_MASTER_TARGET_FPS", "10"))
     IMGSZ_MIN        = 320
 
     # ── EMA smoothing alpha for track centers ─────────────────
@@ -1531,6 +1547,15 @@ def infer_size(frame_w: int, frame_h: int, long_side: int) -> Tuple[int, int]:
             max(2, int(round(frame_h * s / 2)) * 2))
 
 
+def network_ms(results) -> float:
+    """What the network itself took for these results: not getting the picture
+    ready, not reading its answer, and nothing else the app does. 0 if unknown."""
+    try:
+        return float(results[0].speed["inference"] or 0.0)
+    except (AttributeError, IndexError, KeyError, TypeError):
+        return 0.0
+
+
 # ══════════════════════════════════════════════════════════════
 #  SLICED INFERENCE
 # ══════════════════════════════════════════════════════════════
@@ -1731,6 +1756,8 @@ class HeadDetector:
         self.iou            = iou
         self.persist_frames = persist_frames
         self._tracks: List["HeadDetector._TrackedHead"] = []
+        # What the network itself took on the last pass, in ms.
+        self.last_ms = 0.0
         # (boxes, keypoints, keypoint confidences) from the most recent pass,
         # in the coordinates of the frame that was passed in. Read by the
         # identity capability gate. None when the last pass found nobody.
@@ -1741,15 +1768,21 @@ class HeadDetector:
         self._MIN_CONF_GHOST = 0.15
 
     def detect(self, frame_bgr: np.ndarray, use_tta: bool = False,
-               imgsz: Optional[int] = None) -> Tuple[List[Tuple[int,int]], int]:
+               imgsz: Optional[int] = None,
+               scale: Tuple[float, float] = (1.0, 1.0)) -> Tuple[List[Tuple[int,int]], int]:
         """Head centres for this frame. imgsz overrides the network input size
-        given at construction (the detection worker adapts it to load)."""
+        given at construction (the detection worker adapts it to load). scale:
+        pixels of this frame to one of the answer's. Heads are followed in the
+        answer's coordinates, and _MATCH_DIST is a distance in those."""
         raw = self._detect_raw(frame_bgr, imgsz)
         if use_tta:
             w   = frame_bgr.shape[1]
             raw2= self._detect_raw(cv2.flip(frame_bgr, 1), imgsz)
-            raw2= [(w - x, y, c) for (x, y, c) in raw2]
-            raw = self._dedup_with_conf(raw + raw2)
+            raw = raw + [(w - x, y, c) for (x, y, c) in raw2]
+        if scale != (1.0, 1.0):
+            raw = [(x / scale[0], y / scale[1], c) for (x, y, c) in raw]
+        if use_tta:                         # how near is one head: in the answer's pixels
+            raw = self._dedup_with_conf(raw)
 
         matched_track_ids = set()
         unmatched_dets    = []
@@ -1800,6 +1833,7 @@ class HeadDetector:
         if imgsz is not None:
             kw["imgsz"] = imgsz
         res = self.model(frame, conf=self.conf, iou=self.iou, verbose=False, **kw)
+        self.last_ms = network_ms(res)
         out: List[Tuple[int,int,float]] = []
         self.last_pose = None
         if res[0].keypoints is None or res[0].keypoints.xy is None:
@@ -2390,12 +2424,13 @@ class DetectionWorker(threading.Thread):
         self.center_tracker = CenterTracker(
             alpha=cfg.TRACK_EMA_ALPHA, max_age=30)
         # Adaptive network input size (see Config.TARGET_FPS), judged on the
-        # time detection takes on frames where only the plain tracked pass
-        # ran (slicing / TTA would drag the figure down and shrink the image
-        # exactly when the scene is dense — CM-26).
+        # time the two networks take in the plain tracked pass. Not slicing or
+        # TTA (they would shrink the image exactly when the scene is dense —
+        # CM-26), and nothing else a pass does: a smaller input makes only the
+        # networks faster.
         self._imgsz = int(cfg.IMGSZ)
-        self._plain_ms = deque(maxlen=8)
-        self._last_had_extras = False
+        self._net_ms = deque(maxlen=8)
+        self._body_ms = 0.0                 # the body network, on the last pass
         self._cur_w, self._cur_h = cfg.INFER_W, cfg.INFER_H
         # The pose (head) model runs on its own thread while the body model
         # tracks on this one: the two networks are independent, and their
@@ -2406,6 +2441,9 @@ class DetectionWorker(threading.Thread):
         # frame starts (identity reads head_det.last_pose after that).
         self._head_pool = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="HeadDetector")
+        # And what needs only the picture, not the people in it (_look).
+        self._look_pool = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="Look")
         # Zone lookup for journeys, built once from the fractional zone config.
         self._zones = dict(getattr(cfg, "ZONES", {}) or {})
 
@@ -2440,6 +2478,7 @@ class DetectionWorker(threading.Thread):
             self._loop()
         finally:
             self._head_pool.shutdown(wait=False)
+            self._look_pool.shutdown(wait=False)
 
     def _loop(self):
         consecutive = 0
@@ -2468,13 +2507,12 @@ class DetectionWorker(threading.Thread):
                         torch.cuda.empty_cache()
                     except Exception:
                         pass
-                    self._imgsz = max(int(self.cfg.IMGSZ_MIN), self._imgsz - 128)
-                    self._plain_ms.clear()
+                    self._shrink_for_memory()
                     logger.warning(
                         "GPU out of memory — cleared the cache and dropped "
-                        "the network input to %d px. Close other GPU "
-                        "applications, or set CROWD_MASTER_DEVICE=cpu.",
-                        self._imgsz)
+                        "the network input to %d px for %d minutes. Close other "
+                        "GPU applications, or set CROWD_MASTER_DEVICE=cpu.",
+                        self._imgsz, self.MEMORY_HOLD_SEC // 60)
                 if consecutive >= 10:
                     self.result.update(
                         detection_error=f"DETECTION STOPPED: {msg[:60]}")
@@ -2485,28 +2523,42 @@ class DetectionWorker(threading.Thread):
                             "— they are the absence of detection.")
                     time.sleep(0.5)
 
+    # After the card ran out of memory: no larger than this, until then.
+    MEMORY_HOLD_SEC = 600.0
+    _imgsz_cap, _cap_until = 0, 0.0
+
+    def _shrink_for_memory(self) -> None:
+        """A smaller network input, and not back up for a while. The networks are
+        fast enough for the full size nearly always, so without the hold it was
+        back within seconds, at the size that had just failed."""
+        self._imgsz = self._imgsz_cap = max(int(self.cfg.IMGSZ_MIN), self._imgsz - 128)
+        self._cap_until = time.monotonic() + self.MEMORY_HOLD_SEC
+        self._net_ms.clear()
+
     def _adapt_imgsz(self) -> None:
         """Step the network input size toward what keeps up with TARGET_FPS.
 
-        Down 32 px when plain frames run under 80 % of the target rate, up 64 px
-        when there is 10 % headroom (quick to recover, slow to degrade). The
-        window restarts after each change so the new size is judged on its own
-        frames rather than on the ones that triggered the change.
+        Down 32 px when the networks alone run under 80 % of the target rate, up
+        64 px when there is 10 % headroom (quick to recover, slow to degrade).
+        The window restarts after each change so the new size is judged on its
+        own frames rather than on the ones that triggered the change.
         """
         target = self.cfg.TARGET_FPS
-        if target <= 0 or len(self._plain_ms) < self._plain_ms.maxlen:
+        if target <= 0 or len(self._net_ms) < self._net_ms.maxlen:
             return
-        rate = 1000.0 / max(float(np.mean(self._plain_ms)), 1e-3)
+        rate = 1000.0 / max(float(np.mean(self._net_ms)), 1e-3)
         new = self._imgsz
         if rate < target * 0.8:
             new = max(int(self.cfg.IMGSZ_MIN), self._imgsz - 32)
         elif rate > target * 1.1:
             new = min(int(self.cfg.IMGSZ), self._imgsz + 64)
+            if time.monotonic() < self._cap_until:
+                new = min(new, self._imgsz_cap)
         if new != self._imgsz:
-            logger.debug("Network input %d -> %d px (%.1f fps plain)",
+            logger.debug("Network input %d -> %d px (the networks alone: %.1f fps)",
                          self._imgsz, new, rate)
             self._imgsz = new
-            self._plain_ms.clear()
+            self._net_ms.clear()
 
     def _tell_tracker(self, frame_id) -> None:
         """Tell the tracker how many frames passed since it last saw one.
@@ -2522,6 +2574,44 @@ class DetectionWorker(threading.Thread):
             trackers[0].frames = gap if 1 <= gap <= 2 * self.video_fps else 1
             trackers[0].fps = self.video_fps
 
+    def _bodies(self, frame: np.ndarray, sx: float, sy: float, conf: float, kw: dict):
+        """The tracked body pass: (boxes, confidences, ids, the detector's own
+        boxes), all in the coordinates of the shrunk frame a pass works in.
+
+        The network gets the frame as the camera gave it and scales it once,
+        to its own input. It used to get the shrunk one and scale that again:
+        the same input size, less detail in it (see Config.IMGSZ)."""
+        self._detector_out = None
+        res = self.body_yolo.track(
+            frame, classes=[0], persist=True, verbose=False,
+            tracker=self.cfg.TRACKER,
+            conf=conf, iou=self.cfg.BODY_IOU, **kw)
+        self._body_ms = network_ms(res)
+        det_out, self._detector_out = self._detector_out, None
+        bi = np.zeros((0, 4), dtype=np.float32); bc = None; body_ids = None
+        shrink = np.array([sx, sy, sx, sy], np.float32)
+        if res[0].boxes is not None and len(res[0].boxes) > 0:
+            bi = res[0].boxes.xyxy.cpu().numpy() / shrink
+            bc = res[0].boxes.conf.cpu().numpy()
+            if res[0].boxes.id is not None:
+                body_ids = res[0].boxes.id.cpu().numpy().astype(int)
+        if det_out is not None and len(det_out):
+            det_out[:, :4] /= shrink
+        # Where the detector saw each tracked person on this frame: drawn
+        # by the display; everything else keeps the tracker's boxes.
+        return bi, bc, body_ids, detector_boxes(bi, bc, det_out)
+
+    def _look(self, frame: np.ndarray, video_t: float) -> None:
+        """What the later stages need of the whole picture, worked out while the
+        networks look for people in it: did the view itself move, and what
+        colour is the light. 16 ms of a pass on a crowded 1080p street, one
+        after the other with the networks before. A stage whose part is not
+        ready, or failed, works it out itself."""
+        if self.behaviour is not None:
+            self.behaviour.camera.look(frame, video_t)
+        if self.identity_sup is not None:
+            self.identity_sup.look(frame)
+
     def _process(self, frame_id, frame):
             t0 = time.perf_counter()
             orig_h, orig_w = frame.shape[:2]
@@ -2531,7 +2621,8 @@ class DetectionWorker(threading.Thread):
             # frame keeps one size, so ByteTrack's coordinates never change
             # scale between frames; only the network input size adapts. The
             # frame used to be shrunk instead, while the network scaled it
-            # back up to its fixed input: the same compute, less detail.
+            # back up to its fixed input: the same compute, less detail. Both
+            # networks take the whole frame now; `small` serves the rest.
             self._adapt_imgsz()
             kw = yolo_kw(self.cfg, self._imgsz)
 
@@ -2547,6 +2638,22 @@ class DetectionWorker(threading.Thread):
                 self.center_tracker.update(np.zeros((0,4)), None)
                 time.sleep(0.02)
                 return
+
+            # A clock that advances with the footage and never runs backwards.
+            # frame_id restarts at 0 when a file loops and jumps when the
+            # operator seeks, so it cannot be divided by fps directly: time
+            # would run backwards and every speed computed across the jump
+            # would be nonsense. A loop or seek advances the clock by one frame
+            # and clears behaviour histories, whose positions no longer connect.
+            step = 0 if self._last_fid is None else frame_id - self._last_fid
+            if step <= 0 or step > 10 * self.video_fps:
+                if self._last_fid is not None and self.behaviour is not None:
+                    self.behaviour.reset_tracks()
+                step = 1
+            self._last_fid = frame_id
+            self._video_clock += step / self.video_fps
+            video_t = self._video_clock
+            look_job = self._look_pool.submit(self._look, frame, video_t)
 
             # ★ Drive adaptive confidence from the TRACKED body count, not the
             # fused total. Feeding it the fused count coupled the extra
@@ -2567,22 +2674,9 @@ class DetectionWorker(threading.Thread):
             # The head (pose) pass starts first, on its own thread, and is
             # collected below, after the body pass and any extra recall passes.
             head_job = self._head_pool.submit(
-                self.head_det.detect, small, False, self._imgsz)
+                self.head_det.detect, frame, False, self._imgsz, (sx, sy))
             self._tell_tracker(frame_id)
-            res = self.body_yolo.track(
-                small, classes=[0], persist=True, verbose=False,
-                tracker=self.cfg.TRACKER,
-                conf=conf, iou=self.cfg.BODY_IOU, **kw)
-            det_out, self._detector_out = self._detector_out, None
-            bi = np.zeros((0, 4), dtype=np.float32); bc = None; body_ids = None
-            if res[0].boxes is not None and len(res[0].boxes) > 0:
-                bi = res[0].boxes.xyxy.cpu().numpy()
-                bc = res[0].boxes.conf.cpu().numpy()
-                if res[0].boxes.id is not None:
-                    body_ids = res[0].boxes.id.cpu().numpy().astype(int)
-            # Where the detector saw each tracked person on this frame: drawn
-            # by the display; everything else keeps the tracker's boxes.
-            di = detector_boxes(bi, bc, det_out)
+            bi, bc, body_ids, di = self._bodies(frame, sx, sy, conf, kw)
 
             body_count = len(bi)
             self._prev_body.append(body_count)   # before extras are merged in
@@ -2623,7 +2717,6 @@ class DetectionWorker(threading.Thread):
                     extra_boxes.append(fb)
                     extra_confs.append(r2[0].boxes.conf.cpu().numpy())
 
-            self._last_had_extras = bool(extra_boxes)
             if extra_boxes:
                 eb = np.vstack(extra_boxes).astype(np.float32)
                 ec = np.concatenate(extra_confs).astype(np.float32)
@@ -2679,6 +2772,8 @@ class DetectionWorker(threading.Thread):
             self._head_tick += 1
             # Started on the head thread before the body pass; collected here.
             hc_i, hcnt = head_job.result()
+            if not (want_slice or self.use_tta):
+                self._net_ms.append(max(self._body_ms, getattr(self.head_det, "last_ms", 0.0)))
             hc_o = [(int(x*sx), int(y*sy)) for (x, y) in hc_i]
             self._head_cache = (hc_o, hcnt)
 
@@ -2729,20 +2824,7 @@ class DetectionWorker(threading.Thread):
             )
 
             # ── IDENTITY AND JOURNEYS (v3) ───────────────────
-            # A clock that advances with the footage and never runs backwards.
-            # frame_id restarts at 0 when a file loops and jumps when the
-            # operator seeks, so it cannot be divided by fps directly: time
-            # would run backwards and every speed computed across the jump
-            # would be nonsense. A loop or seek advances the clock by one frame
-            # and clears behaviour histories, whose positions no longer connect.
-            step = 0 if self._last_fid is None else frame_id - self._last_fid
-            if step <= 0 or step > 10 * self.video_fps:
-                if self._last_fid is not None and self.behaviour is not None:
-                    self.behaviour.reset_tracks()
-                step = 1
-            self._last_fid = frame_id
-            self._video_clock += step / self.video_fps
-            video_t = self._video_clock
+            look_job.exception()             # done by now, nearly always
             if self.journey is not None:
                 self.journey.set_time(video_t)
             if self.behaviour is not None:
@@ -2756,7 +2838,6 @@ class DetectionWorker(threading.Thread):
                     id_state = self.identity_sup.process(
                         frame, bo, body_ids,
                         pose=getattr(self.head_det, "last_pose", None),
-                        pose_scale=(sx, sy),
                         frame_id=frame_id,
                         zone_of=lambda b: self._zone_of(b, orig_w, orig_h),
                     )
@@ -2856,8 +2937,6 @@ class DetectionWorker(threading.Thread):
 
             infer_ms = (time.perf_counter() - t0) * 1000
             self._infer_times.append(infer_ms)
-            if not self._last_had_extras:
-                self._plain_ms.append(infer_ms)
 
             self.result.update(
                 frame_id       = frame_id,
@@ -2917,7 +2996,8 @@ class DetectionWorker(threading.Thread):
             if owner:
                 cid = self.handover.flag(
                     "left_object", person=owner,
-                    evidence=f"was by a {what} when it appeared, which was then left ({evidence})")
+                    evidence=f"was by {'a bag' if obj.name else 'an object'} when it appeared, "
+                             f"which was then left ({evidence})")
                 if ev is not None:
                     ev.case = cid
 
@@ -2968,8 +3048,7 @@ class DetectionWorker(threading.Thread):
             return
         try:
             t0 = time.perf_counter()
-            fh, fw = self.warmup_frame.shape[:2]
-            w = cv2.resize(self.warmup_frame, infer_size(fw, fh, self.cfg.INFER_W))
+            w = self.warmup_frame
             head_job = self._head_pool.submit(
                 self.head_det.detect, w, False, self._imgsz)
             for _ in range(1):
@@ -3817,12 +3896,16 @@ class EventRecorder(threading.Thread):
 
 # ══════════════════════════════════════════════════════════════
 class CrowdHeatmap:
+    # A grid a quarter of the picture's size each way. It runs for every frame,
+    # shown or not, and on every pixel of a 1080p picture it kept the display
+    # thread busy for 4 ms a frame to draw something this blurred.
+    STEP = 4
+
     def __init__(self, w: int, h: int, decay: float = 0.96, radius: int = 45):
-        self.w = w; self.h = h
+        self.w = max(1, w // self.STEP); self.h = max(1, h // self.STEP)
         self.decay  = decay
-        self.radius = radius
-        self.heat   = np.zeros((h, w), dtype=np.float32)
-        r = radius
+        self.radius = r = max(1, radius // self.STEP)
+        self.heat   = np.zeros((self.h, self.w), dtype=np.float32)
         g = cv2.getGaussianKernel(2*r+1, r/2.5)
         self._kernel = (g * g.T).astype(np.float32)
         self._kernel /= self._kernel.max()
@@ -3831,7 +3914,7 @@ class CrowdHeatmap:
         self.heat *= self.decay
         r = self.radius
         for (cx, cy) in centers:
-            sx, sy = int(cx), int(cy)
+            sx, sy = int(cx) // self.STEP, int(cy) // self.STEP
             x1 = max(0, sx-r); x2 = min(self.w, sx+r+1)
             y1 = max(0, sy-r); y2 = min(self.h, sy+r+1)
             kx1 = x1-(sx-r); kx2 = kx1+(x2-x1)
@@ -3843,8 +3926,8 @@ class CrowdHeatmap:
         if self.heat.max() < 0.001:
             return frame
         norm    = np.clip(self.heat / (self.heat.max()+1e-5), 0, 1)
-        # The heat buffer is kept at video resolution while the display frame may
-        # have been upscaled for the overlays, so match the target before blending.
+        # The grid is a quarter of the video's size and the display frame may have
+        # been upscaled for the overlays, so match the target before blending.
         fh, fw = frame.shape[:2]
         if norm.shape != (fh, fw):
             norm = cv2.resize(norm, (fw, fh), interpolation=cv2.INTER_LINEAR)
@@ -4263,12 +4346,14 @@ class HudRenderer:
     loop upscales small frames before the HUD goes on, so the panel is drawn near
     the resolution it will actually be viewed at.
 
-    Rendering the panel costs ~8.5 ms, so it is cached and re-rendered only when
-    the values change (and at most at REFRESH_HZ). Compositing the cached panel
-    is ~0.17 ms, which is what runs on most frames.
+    Rendering the panel costs ~8.5 ms, and PIL holds the interpreter while it
+    draws, so it is cached and drawn again at most REFRESH_HZ times a second.
+    Compositing the cached panel is ~0.17 ms, which is what runs on most frames.
+    (It used to be drawn again on every change as well, and the inference time
+    it shows changes with every detection.)
     """
 
-    REFRESH_HZ = 8.0
+    REFRESH_HZ = 4.0
 
     # Restrained palette. The old panel used eight competing hues for what is
     # mostly neutral data; colour now carries meaning — accent for the headline
@@ -4293,6 +4378,7 @@ class HudRenderer:
         self._panel = None
         self._key = None
         self._last = 0.0
+        self._old = False                  # given newer numbers than it shows
         self._fonts: Dict[Tuple[str, int], Any] = {}
         self.truetype_ok = True
 
@@ -4322,19 +4408,18 @@ class HudRenderer:
         """Return the panel as a BGR array, re-rendering only when needed."""
         acc = getattr(snap, "accurate_count", snap.final_count)
         drift = snap.drift_score if snap.drift_score == snap.drift_score else 0.0
-        key = (snap.status, snap.body_count, snap.head_count,
-               len(snap.orphan_heads or []), snap.density_est, snap.final_count,
-               acc, gate_mgr.total_entry, gate_mgr.total_exit, snap.crowd_thr,
-               tuple(sorted((snap.forecasts or {}).items())), round(drift, 2),
-               round(snap.anomaly_score, 2), int(snap.inference_ms),
-               round(snap.adaptive_conf, 2), retrain_status, enhance_mode,
-               tuple((snap.anomalies or [])[:2]), round(scale, 2))
+        # What the operator sets, the alarm state and an anomaly, which may last
+        # one tick, show at once; every other number waits for its turn.
+        key = (snap.status, snap.crowd_thr, retrain_status, enhance_mode, round(scale, 2),
+               tuple((snap.anomalies or [])[:2]))
         now = time.monotonic()
         if (self._panel is not None and key == self._key
                 and now - self._last < 1.0 / self.REFRESH_HZ):
+            self._old = True
             return self._panel
         self._key = key
         self._last = now
+        self._old = False
         try:
             self._panel = self._draw(snap, gate_mgr, retrain_status,
                                      enhance_mode, scale, acc, drift)
@@ -4342,6 +4427,11 @@ class HudRenderer:
             logger.warning(f"HUD render failed: {e}")
             self._panel = None
         return self._panel
+
+    def behind(self) -> bool:
+        """The picture stands still, and the panel on it waits for a turn that
+        does not come: on a pause it kept numbers from before the last frames."""
+        return self._old and time.monotonic() - self._last >= 2.0 / self.REFRESH_HZ
 
     def _draw(self, snap, gate_mgr, retrain_status, enhance_mode,
               scale, acc, drift):
@@ -5287,7 +5377,9 @@ def run(cfg: Config):
     player.start()
 
     audio_player: NullAudioPlayer = NullAudioPlayer()
-    if not is_live_source(cfg):
+    if cfg.HEADLESS:
+        logger.info("Audio: off, there is no window to turn it down from.")
+    elif not is_live_source(cfg):
         _aud_thread = AudioPlayerThread(cfg.VIDEO_PATH, fps=fps)
         _aud_thread.start()
         def _swap_audio():
@@ -5616,7 +5708,7 @@ def run(cfg: Config):
         # 98-219 ms with the window open. Redraw only when there is something new
         # to show, or when a keypress changed what is on screen.
         carried_key = None
-        if not (got_new or needs_redraw):
+        if not (got_new or needs_redraw or (show_stats and _HUD.behind())):
             rk = safe_wait_key(4)
             if rk < 0:
                 continue                 # nothing new, no input — stay idle
@@ -5702,8 +5794,9 @@ def run(cfg: Config):
             cv2.rectangle(display, (_x1, _y1), (_x2, _y2), (0, 215, 255), 2)
             _lab = f"left {_name or 'object'} - for review"
             (_tw, _th), _ = cv2.getTextSize(_lab, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
-            cv2.rectangle(display, (_x1, _y1 - _th - 8), (_x1 + _tw + 6, _y1), (0, 215, 255), -1)
-            cv2.putText(display, _lab, (_x1 + 3, _y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+            _lx, _ly = max(0, min(_x1, display.shape[1] - _tw - 6)), max(_th + 8, _y1)
+            cv2.rectangle(display, (_lx, _ly - _th - 8), (_lx + _tw + 6, _ly), (0, 215, 255), -1)
+            cv2.putText(display, _lab, (_lx + 3, _ly - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
                         (20, 20, 20), 1, cv2.LINE_AA)
 
         # Gates live in video coordinates, so they are drawn BEFORE the pan/zoom

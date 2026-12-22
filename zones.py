@@ -204,9 +204,14 @@ class RestrictedAreas:
                 cv2.addWeighted(tint, alpha, roi, 1 - alpha, 0, dst=roi)
             cv2.polylines(frame, [pts], True, col, 2, cv2.LINE_AA)
             label = f"{a.name}: {'RESTRICTED' if on else 'open now'} ({a.hours()})"
-            tx, ty = int(pts[:, 0].min()), max(16, int(pts[:, 1].min()) - 6)
-            cv2.putText(frame, label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3, cv2.LINE_AA)
-            cv2.putText(frame, label, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1, cv2.LINE_AA)
+            # On a filled strip, like the other labels. Written twice, thick then
+            # thin, it cannot be read: OpenCV 5 spaces thick letters wider.
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.45, 1)
+            tx = max(0, min(int(pts[:, 0].min()), w - tw - 6))
+            ty = max(th + 8, int(pts[:, 1].min()))
+            cv2.rectangle(frame, (tx, ty - th - 8), (tx + tw + 6, ty), col, -1)
+            cv2.putText(frame, label, (tx + 3, ty - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        (255, 255, 255), 1, cv2.LINE_AA)
         if self.drawing is not None:
             pts = [(int(x * w), int(y * h)) for x, y in self.drawing]
             if self._mouse is not None:

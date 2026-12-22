@@ -149,17 +149,17 @@ behaviour flags' in [BEHAVIOUR.md](BEHAVIOUR.md), the hand-over's in
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CROWD_MASTER_VIDEO` | `test_video.mp4` | video file; skips the launcher |
+| `CROWD_MASTER_VIDEO` | `test_video.mp4` beside the app | video file; skips the launcher |
 | `CROWD_MASTER_INPUT_MODE` | `file` | `file` \| `webcam` \| `rtsp` |
 | `CROWD_MASTER_CAMERA_INDEX` | `0` | webcam index |
 | `CROWD_MASTER_CAMERA_URL` | — | RTSP URL |
-| `CROWD_MASTER_DATA_DIR` | `./DATA` (`./DATA/<camera>` on a site) | all outputs, logs and reports |
+| `CROWD_MASTER_DATA_DIR` | `DATA` beside the app (`DATA/<camera>` on a site) | all outputs, logs and reports |
 | `CROWD_MASTER_SITE` | — | the folder the cameras of a site share; turns the hand-over on ([HANDOVER.md](HANDOVER.md)) |
 | `CROWD_MASTER_CAMERA` | from the source | this camera's name on the site |
 | `CROWD_MASTER_NEXT` | — | the cameras somebody leaving this one reaches next; empty: all |
 | `CROWD_MASTER_DEVICE` | auto | `cuda` \| `cpu` |
 | `CROWD_MASTER_IMGSZ` | `640` | network input size; `960` = crowd mode (see "Speed") |
-| `CROWD_MASTER_TARGET_FPS` | `25` | adaptive input size aims for this; `0` = off |
+| `CROWD_MASTER_TARGET_FPS` | `10` | the input size steps down when the two networks alone cannot run 80% of this many times a second; `0` = it never changes |
 | `CROWD_MASTER_TRT` | `1` | use TensorRT engines when present (see "Speed") |
 | `CROWD_MASTER_FP16` | `0` | FP16 for the PyTorch models; measured no faster, so off |
 | `CROWD_MASTER_BODY_MODEL` | `yolov8s.pt` | body detector weights |
@@ -178,7 +178,7 @@ behaviour flags' in [BEHAVIOUR.md](BEHAVIOUR.md), the hand-over's in
 | `CROWD_MASTER_EVENT_COOLDOWN` | `30` | minimum seconds between clips |
 | `CROWD_MASTER_EVENT_WIDTH` | `960` | clips are downscaled to this width |
 | `CROWD_MASTER_EVENT_BUFFER_MB` | `192` | cap on the pre-roll buffer |
-| `CROWD_MASTER_HEADLESS` | `0` | no window, no key waits |
+| `CROWD_MASTER_HEADLESS` | `0` | no window, no sound, no key waits |
 | `CROWD_MASTER_MAX_FRAMES` | `0` | stop after N frames (0 = unlimited) |
 | `CROWD_MASTER_LOOP` | `1` (`0` headless) | loop the video at end |
 | `CROWD_MASTER_RECORD` | — | also save what the operator sees (boxes, HUD, alert banner) to this video file, at the source's timing; costs CPU (see "Boxes on the frame they were found on") |
@@ -224,9 +224,29 @@ The detection changes from Crowd Master v2.2, ported here:
   `CROWD_MASTER_FP16` are now passed on every call.
 - **Body and pose networks run in parallel threads.** Same boxes, less time,
   steadier worst case.
+- **The networks get the frame itself.** Each frame used to be shrunk to 960 px
+  first, and the networks shrink what they get to 640 px once more. Shrunk
+  twice, small and seated people blur away: one man on a bench, seen from
+  behind, was found in 16% of the pictures, and now in 96%. Same networks,
+  same size, no slower; the table is below.
+- **What needs only the picture is worked out beside the networks.** Did the view
+  itself move, and what colour is the light: both used to wait until the people
+  were found. On a thread of their own, and with the heat map on a quarter-size
+  grid, the live app went from 5.2-8.0 to 9.5-12.1 detections a second on a
+  1080p clip: three rounds, old and new in turn, on this laptop while other
+  programs held most of its memory. The answers are the same (unit tests).
+- **A laptop's card slows down under a light load.** Within five seconds of those
+  runs it had gone from 1740 to 400-800 MHz, and the body network took 22 ms
+  instead of 7. The driver decides that. *Power management mode: Prefer maximum
+  performance* for `python.exe` in the NVIDIA Control Panel is the setting made
+  for it (not tried here).
 - **Adaptive size changes the network input, not the frame.** Shrinking the
   frame while the network scaled it back up saved nothing and lost detail. It
-  is judged on detection time, so a slow camera is not read as a slow GPU.
+  is judged on the time the two networks take, and on nothing else. Judged on
+  the whole pass, which since v3 also holds identity, behaviour and left
+  objects, it took the input from 640 to 320 px within 15 seconds on this
+  laptop. Half the people were lost, and it was no faster: a smaller input
+  makes only the networks faster.
 - **Aspect ratio kept**; 4:3 and portrait video are no longer squashed.
 - **Drift score bounded** to [0, 1]; an empty room used to show values like 176666.
 - **TensorRT** (optional, NVIDIA): `pip install "tensorrt-cu13==10.16.1.11"`
@@ -242,8 +262,30 @@ run back to back):
 | Glasgow, dense crowd | 38.0 ms (p95 46.7) · 19.0 people | 30.2 ms (p95 38.2) · 19.7 | **19.6 ms** (p95 24.4) · 19.8 |
 | Shibuya, distant people | 37.2 ms (p95 48.3) · 3.6 | 27.9 ms (p95 35.6) · 3.6 | **17.3 ms** (p95 23.0) · 3.6 |
 
-People found are detections at conf 0.25, not verified matches. The identity
-stage still receives the full-resolution frame; only detection is affected.
+People found are detections at conf 0.25, not verified matches.
+
+Then the networks were given the frame itself. Both ways back to back, 400
+frames each:
+
+| Clip | shrunk to 960 px first | the frame itself |
+|---|---|---|
+| Glasgow, 720p | 19.6 ms · 20.1 people, 11.3 heads | **18.7 ms** · **20.5** people, **12.0** heads |
+| Shibuya, 720p | 17.4 ms · 4.5 people, 2.2 heads | **16.9 ms** · **4.7** people, **2.8** heads |
+| Waiting room, 1080p | 34.2 ms · 12.0 people, 10.1 heads | **30.8 ms** · 11.9 people, 10.1 heads |
+
+What that finds, on 40 frames of nine clips, checked against the same networks
+at 1280 px (`tools/measure_input_frame.py`). No labels: it compares a network
+with itself on a larger input, not with the truth. *Confirmed* is the share of
+what was found that the larger input sees too.
+
+| Clip | People found | confirmed | Heads found | confirmed |
+|---|---|---|---|---|
+| Waiting room, 1080p | 83% → **84%** of 412 | 84% → 81% | 85% → **90%** of 408 | 100% → 99% |
+| Glasgow, 720p | 72% → **74%** of 1036 | 98% → 98% | 71% → **79%** of 732 | 98% → 98% |
+| Shibuya, 720p | 36% → **40%** of 768 | 99% → 99% | 32% → **36%** of 782 | 93% → 94% |
+| Marathon, spectators far behind the runners, 1080p | 66% → **69%** of 763 | 91% → 94% | 16% → **27%** of 259 | 89% → 91% |
+| Marathon, spectators across the street, 1080p | 95% → 95% of 585 | 99% → 98% | 58% → **86%** of 487 | 97% → 97% |
+| Four clips of 1 to 4 people, 404 to 432 lines | 100% → 100% of 234 | 100% → 100% | 99% → 99% of 230 | 98% → 98% |
 
 ### Boxes on the frame they were found on
 
@@ -282,6 +324,10 @@ In the run with the longest hold (a median 0.30 s, 95th percentile 0.45 s),
 74% of runners had a box; in the steady runs, 89-91%. Held back or not is
 never close: 0.87 or more against 0.59 or less.
 
+Measured again on 23 December 2026, four runs while other programs held most of
+the laptop's memory: 7 to 11 detections a second, overlap 0.81-0.86, and 63-67% of
+the runners with a box.
+
 Telling the tracker the skipped frames matters most when detection is slow.
 In the first runs, at 14-16 a second, 81% of runners had a box with it and 75%
 with stock ByteTrack. Those stock runners without a box were nearly all found
@@ -301,9 +347,10 @@ laptop ran the same configuration at 22 a second, recording did not lower it
 
 ### Tracking at the live rate
 
-The app detects on as many frames as it keeps up with, of 25 or 30: on the
-laptop above, 14 to 24 a second on the marathon clip and about 7.6 on a 720p
-street, both with identity on (BEHAVIOUR.md). ByteTrack as ultralytics ships
+The app detects on as many frames as it keeps up with, of 25 or 30. On the
+laptop above that was 14 to 24 a second on the marathon clip and about 7.6 on a
+720p street, both with identity on (BEHAVIOUR.md), and 5 to 12 on the marathon
+clip while other programs held most of the memory (Speed). ByteTrack as ultralytics ships
 it assumes it sees every frame. Each update moves every track on by one frame,
 so a runner detected every third frame was predicted a third of the way,
 missed, and given a new id. A new track is confirmed only if its next
@@ -421,7 +468,7 @@ Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 130 unit tests, no GPU, under a minute
+pytest                                   # 160 unit tests, no GPU, about a minute
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
@@ -466,7 +513,7 @@ venv\Scripts\python.exe tests\measure_accuracy.py clip.mp4 clip_labels/labels.cs
 It reports MAE, RMSE and bias for each figure the system produces (`bodies`,
 `fused`, `smooth`, `accurate`), so you can see which to trust. Bias matters as
 much as MAE: a system consistently 2 low is easy to correct, one scattering ±4 is
-not. `--no-heads`, `--model` and `--infer-width` let you measure a change without
+not. `--no-heads`, `--model` and `--imgsz` let you measure a change without
 editing code — for instance whether the pose model earns its 17-34 ms.
 
 Counting 200 frames takes about an hour, once. Until it exists, no change can be
@@ -501,7 +548,8 @@ Everything lands in `DATA/` (or `CROWD_MASTER_DATA_DIR`):
 | `tests/unit/` | unit tests: gates, NMS, fusion, density, drift, adaptive size |
 | `tools/profile_worker.py` | times each stage of the real detection thread |
 | `tools/bench_speed.py` | times the two networks alone |
-| `tools/export_trt.py` | builds TensorRT engines |
+| `tools/measure_input_frame.py` | what the networks lose when the picture is shrunk before they get it |
+| `tools/export_trt.py`, `tools/export_reid_trt.py` | build the TensorRT engines: the detectors, and the body network of the watchlist |
 | `frame_sync.py` | holds the picture back so each frame is drawn with its own boxes |
 | `tools/measure_box_alignment.py` | how well the drawn boxes sit on the people, on any clip |
 | `gap_tracker.py`, `trackers/bytetrack-gaps.yaml` | ByteTrack told how many frames passed between detections |

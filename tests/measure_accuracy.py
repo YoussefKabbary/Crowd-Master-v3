@@ -23,7 +23,7 @@ The whole clip is played through in order, not just the labelled frames, so
 tracking behaves exactly as it does in normal use.
 
 Options let you measure a change without editing the code:
-    --infer-width 640      inference resolution
+    --imgsz 960            network input size
     --model yolov8n.pt     detector weights
     --no-heads             skip the pose model (is it earning its 17-34 ms?)
 """
@@ -81,7 +81,7 @@ def main() -> int:
     ap.add_argument("video")
     ap.add_argument("labels")
     ap.add_argument("--model", default=None, help="override body model weights")
-    ap.add_argument("--infer-width", type=int, default=None)
+    ap.add_argument("--imgsz", type=int, default=None)
     ap.add_argument("--no-heads", action="store_true",
                     help="run without the pose model")
     ap.add_argument("--csv", default=None, help="write per-frame results here")
@@ -101,13 +101,12 @@ def main() -> int:
     cfg.API_ENABLED = False
     if a.model:
         cfg.BODY_MODEL = a.model
-    if a.infer_width:
-        cfg.INFER_W = a.infer_width
-        cfg.INFER_H = int(round(a.infer_width * 9 / 16 / 2) * 2)
+    if a.imgsz:
+        cfg.IMGSZ = a.imgsz
 
     print(f"  video       : {a.video}")
     print(f"  labelled    : {len(truth)} frames")
-    print(f"  model       : {cfg.BODY_MODEL} @ {cfg.INFER_W}x{cfg.INFER_H}"
+    print(f"  model       : {cfg.BODY_MODEL} @ {cfg.IMGSZ} px"
           f"  heads={'off' if a.no_heads else cfg.HEAD_MODEL}")
     print()
 
@@ -119,9 +118,11 @@ def main() -> int:
         pass
 
     class _NoHeads:
+        last_pose, last_ms = None, 0.0
+        _tracks: list = []
+
         def detect(self, *_a, **_kw):
             return [], 0
-        _tracks: list = []
 
     head = (_NoHeads() if a.no_heads else
             cm.HeadDetector(cfg.HEAD_MODEL, cfg.DEVICE, cfg.HEAD_CONF_BASE,

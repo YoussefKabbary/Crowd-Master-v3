@@ -568,21 +568,21 @@ class _SceneStats:
     people in view: 62 ms per signature, six signatures a frame, 373 ms — the
     identity pass alone held detection to 1.9 frames a second, too few for any
     behaviour rule to see a runner. Summed-area tables give each person the
-    same pixels and the same arithmetic from one pass per frame.
+    same pixels and the same arithmetic from one pass per frame: 5 ms at 1080p
+    with OpenCV's, 19 ms when numpy added them up, the same numbers.
     """
 
     S = 4                                    # as scene_gains: quarter resolution
 
     def __init__(self, frame: np.ndarray):
-        small = frame[::self.S, ::self.S].astype(np.float32)
-        lum = small.mean(axis=2)
-        ok = (lum > 25) & (lum < 235)        # clipped pixels carry no colour
+        small = np.ascontiguousarray(frame[::self.S, ::self.S])
+        b, g, r = cv2.split(small)
+        total = b.astype(np.uint16) + g + r
+        # A mean between 25 and 235: clipped pixels carry no colour.
+        ok = ((total > 3 * 25) & (total < 3 * 235)).astype(np.uint8)
         self.shape = frame.shape[:2]
-        h, w = ok.shape
-        self.sums = np.zeros((h + 1, w + 1, small.shape[2]), np.float64)
-        self.sums[1:, 1:] = (small * ok[..., None]).cumsum(0, dtype=np.float64).cumsum(1)
-        self.count = np.zeros((h + 1, w + 1), np.float64)
-        self.count[1:, 1:] = ok.cumsum(0, dtype=np.float64).cumsum(1)
+        self.sums = cv2.integral(cv2.bitwise_and(small, small, mask=ok), sdepth=cv2.CV_64F)
+        self.count = cv2.integral(ok, sdepth=cv2.CV_64F)
 
     def gains(self, box: np.ndarray) -> Optional[np.ndarray]:
         """ClothingBackend.scene_gains(frame, box), from the sums."""
@@ -638,12 +638,16 @@ class ClothingBackend(Backend):
         self.center_frac = float(center_frac)
         self._scene: Optional[Tuple[np.ndarray, _SceneStats]] = None
 
-    def gains(self, frame: np.ndarray, box: np.ndarray) -> Optional[np.ndarray]:
-        """scene_gains, from one pass over a frame however many people it
-        holds. The frame is kept, not its address: an address can be reused
-        by the next frame, an object that is still referenced cannot."""
+    def look(self, frame: np.ndarray) -> None:
+        """The one pass over a frame that every signature in it shares. The
+        frame is kept, not its address: an address can be reused by the next
+        frame, an object that is still referenced cannot."""
         if self._scene is None or self._scene[0] is not frame:
             self._scene = (frame, _SceneStats(frame))
+
+    def gains(self, frame: np.ndarray, box: np.ndarray) -> Optional[np.ndarray]:
+        """scene_gains, from one pass over a frame however many people it holds."""
+        self.look(frame)
         return self._scene[1].gains(box)
 
     def embed(self, frame: np.ndarray, box: np.ndarray) -> Optional[np.ndarray]:
@@ -1655,9 +1659,18 @@ class IdentitySupervisor:
         self.candidates = 0
         self.zoomed = 0
         self.bursts_abandoned = 0
+        self._signed = False          # did the last pass take a signature?
         # Called with (candidate, track id, alert or None) after each one is
         # handled: how the other cameras of a site get told (handover.py).
         self.on_hit = None
+
+    def look(self, frame: np.ndarray) -> None:
+        """What the signatures need of the whole picture, ahead of process():
+        the app does it beside the networks, on another thread. Only after a
+        pass that took a signature, as in a crowd nearly every one does."""
+        clothing = self.engine.backends.get("clothing")
+        if self._signed and clothing is not None:
+            clothing.look(frame)
 
     # ── per-frame entry point ────────────────────────────────
     def process(self, frame: np.ndarray, boxes: np.ndarray,
@@ -1692,6 +1705,7 @@ class IdentitySupervisor:
         due = sorted((self._last_sig.get(tid, -1e9), tid) for _, tid in tracked
                      if now - self._last_sig.get(tid, -1e9) >= self.SIGNATURE_EVERY_SEC)
         sign_now = {tid for _, tid in due[:self.MAX_SIGNATURES_PER_FRAME]}
+        self._signed = bool(sign_now)
 
         for i, tid in tracked:
             self._seen_frames[tid] += 1

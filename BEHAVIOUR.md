@@ -84,8 +84,10 @@ The detector cannot simply be asked for "a bag": in the CAVIAR lobby a left
 backpack is 16x22 pixels, and YOLOv8s names it in none of the frames it lies
 there. What a fixed camera can tell at any size is that a piece of the floor
 looks different from before and has stayed that way. Every half second, every
-pixel no person stands on is compared with what that place looked like before. A patch of pixels that took
-on a new look, and kept it, is something that came. It is flagged when:
+pixel no person stands on is compared with what that place looked like before;
+a place is known once it was seen for three seconds on end with nobody on it.
+A patch of pixels that took on a new look, and kept it, is something that came.
+It is flagged when:
 
 - it is the size of something carried: 0.15 to 0.65 of the height of the
   people seen standing near it. A handbag is about 0.15, a large suitcase with
@@ -96,42 +98,86 @@ on a new look, and kept it, is something that came. It is flagged when:
   shadow or a moved chair (1.1 to 2.6 body heights in ABODA) is not flagged;
 - somebody was there when it appeared. Nothing walks in by itself: this drops
   patches of sunlight and a door left open;
-- its outline stands out from the floor more than the floor did from itself;
+- it is not up on a wall: people stand right under it, and nobody was ever seen
+  with their feet near its height;
+- its outline stands out from the floor more than the floor did from itself.
+  Where something was *taken away* it is the other way round, and ten seconds
+  later what is seen there is the floor again. So the next thing set down on
+  that very spot is something new;
+- it is not the same surface in another light: a shadow makes all of a patch
+  darker by one factor and keeps its colour. Daylight that creeps over the floor
+  until it reaches a thing is cut away from it again; it used to hide a bag
+  seconds after it was set down. And in more light every edge stands out more,
+  by as much, so a chair's legs in the sun are nothing new;
 - nobody has been standing by it for 30 seconds (`CROWD_MASTER_LEFT_OBJECT_SEC`,
   after PETS 2006's definition). Somebody walking past does not count as being
-  with it; somebody who stops does;
-- a second detector, on a close-up of it at full resolution, does not say it
-  is a person or a vehicle. Most left things it has no name for; when it says
-  *backpack*, *handbag* or *suitcase*, that goes on the label.
+  with it; somebody who stops does. Whoever was in their place there before it
+  came does not, if somebody else came, stopped and was the nearest to it when
+  it appeared: in a waiting room there is always somebody close by;
+- a second detector, on two close-ups of it at full resolution, one wider than
+  the other, does not say in both that it is a person or a vehicle. Most left
+  things it has no name for. When it says *backpack*, *handbag* or *suitcase*
+  the label says *bag*: which of the three it says was wrong as often as right.
 
 It knows nothing about whose it is. If exactly one person was by it when it
-appeared, that person is handed to the other cameras, with *"was by a
-backpack when it appeared"*; the card says what it is: somebody to check, not
-an owner. On screen the object gets an amber box, *"left backpack - for
+appeared, that person is handed to the other cameras, with *"was by a bag when
+it appeared, which was then left"*; the card says what it is: somebody to
+check, not an owner. On screen the object gets an amber box, *"left bag - for
 review"*.
 
-**Measured** on ABODA (eleven clips of things left behind: indoors, outdoors,
-at night in colour and infrared, a busy station) and CAVIAR's five left-bag clips, with the app's
-detector and tracker at 8 frames a second. Most of these clips are too short
-for 30 seconds alone, so the limit was set to 10 for them:
+**Measured** with the app's detector and tracker at 8 frames a second and the
+close-ups included. *Before* is the first published version of this rule. Most
+clips are too short for 30 seconds alone, so all of them were also run with the
+limit at 10.
 
-- caught: 12 of the 16 things left, 1 to 9 seconds after their time was up.
-  Missed: a black bag in a shadow against a box (alone 10 of its 18 seconds
-  as far as this could tell), a bag at night on infrared, a small red bag in a
-  busy station (the crowd's own changes merge with it into something too big),
-  and CAVIAR's bag left at a chair;
-- other flags in those clips: 32, 30 of them in three ABODA clips: two at
-  night and the busy station. Judging the size again when it would be flagged
-  took this from 37;
-- at 30 seconds, on the five clips long enough for it: 4 of 5 caught, 1 other
-  flag;
-- on 34 minutes of ordinary footage with nothing left (CAVIAR's other clips
-  and the Avenue dataset), at 10 seconds: 4 flags, small patches 0.18 to 0.48
-  body heights that stayed put for 10 to 19 seconds. At 30 seconds there
-  would be fewer; how many was not measured, the clips being too short.
+| footage | limit | | before | now |
+|---|---|---|---|---|
+| things left behind: ABODA's 11 clips (indoors, outdoors, at night in colour and infrared, a busy station) and CAVIAR's 5; 16 things, 25 minutes | 10 s | caught | 12 of 16 | **13 of 16** |
+| | | other flags | 31 | **13** |
+| | 30 s | caught, of the 5 alone that long | 3 | **4** |
+| | | other flags | 6 | **1** |
+| nothing left: CAVIAR's other clips and the Avenue dataset; 59 clips, 34 minutes | 10 s | flags | 4 | **3** |
+| | 30 s | flags | 1 | **0** |
+| a full bus station waiting room, nothing left (MEVA, camera G331); 6 clips, 30 minutes, looked at while the rule was made | 10 s | flags | 35 | **14** |
+| | 30 s | flags | 9 | **2** |
+| the same room, 3 clips not looked at before the rule was frozen, 15 minutes ¹ | 10 s | flags | 12 | **5** |
+| | 30 s | flags | 6 | **1** |
 
-It costs about 8 ms a frame on average, worked out twice a second on a copy
-at most 640 px wide.
+¹ As it was frozen, the rule raised 7 and 1 there. The parts about daylight that
+creeps and about edges in more light were added after that, from another
+recording of the same room.
+
+- Missed: a black bag in a shadow against a box, a small red bag in the busy
+  station (the crowd's own changes merge with it into something too big) and
+  CAVIAR's bag left at a chair.
+- By the labels a thing is alone once the last person with it has gone. Those
+  caught were flagged 1 to 15 seconds after that at the 10 second limit: this
+  counts from when nobody is within about one and a half body heights to its
+  side, or half of that above or below it in the picture.
+- The other flags in ABODA are in three clips: two at night and the busy
+  station, whose polished floor mirrors the shop lights as people move. In the
+  waiting room they are a part of somebody who sits still (a magazine, a red
+  hat), or the seat somebody got up from whom the detector had not seen: at the
+  lower edge of the picture, from above, in black.
+- Every flag in the waiting room was looked at, and every one was wrong.
+  **In a room like that keep the limit at 30 seconds or more**, and expect a
+  wrong flag now and then. They go to the review queue and never sound the
+  siren.
+
+Known limits:
+
+- a companion who already sat there is not counted as being with it, so a bag
+  left *with* somebody is flagged like a bag left behind;
+- what was there when the camera started, and never moved, is the place;
+- an evenly grey thing on an evenly grey floor can look like a shadow on it, and
+  daylight that creeps onto a thing of one even colour can still hide it;
+- a patch of sun with a sharp edge of its own, on a chair or anything else
+  uneven, while somebody is there, can be flagged;
+- a thing smaller than 6 pixels on the 640 px copy is not seen.
+
+It costs 2.4 ms a frame on average on CAVIAR's 384x288 and 11 ms on ABODA's busy
+station at 640x480 (5.9 and 21.6 ms before), at 8 frames a second: it is worked
+out twice a second, on a copy at most 640 px wide.
 
 ---
 
@@ -457,9 +503,13 @@ venv\Scripts\python.exe -m pytest tests/unit/test_left_objects.py tests/unit/tes
 ```
 
 Things left behind, on scenes drawn by the test: a bag left is flagged once,
-after its time; nothing while somebody stands by it, for something too big,
-for a patch that grows too big before its time is up, for something that
-appeared with nobody near, for a change of light, or while the camera moves;
-the close-up can say *person*, or name the bag. Areas: an L-shaped area, feet
+after its time, also where another bag had lain and was taken away; nothing
+while somebody stands by it, for something too big, for a patch that grows too
+big before its time is up, for something that appeared with nobody near, for a
+shadow, a change of light, something up on a wall, the floor where a bag was
+taken away, or the seat somebody got up from, or while the camera moves;
+whoever sat there before somebody else brought it is not with it, whoever
+brought it is; the close-ups can say *person*, both of them, or name the bag.
+Areas: an L-shaped area, feet
 not the middle of the box, hours across midnight, broken files, drawing with
 the mouse and keys, and the old rectangles.

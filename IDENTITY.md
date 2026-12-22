@@ -538,8 +538,12 @@ GET  /api/watchlist             entries — never the embeddings
 | `CROWD_MASTER_ID_GAIT` | `0` | no effect: gait is measured useless and does not run; `1` logs why |
 | `CROWD_MASTER_ID_RATE` | `6` | watchlist checks per second |
 | `CROWD_MASTER_ID_ZOOM` | `1` | re-inspect at native resolution |
+| `CROWD_MASTER_ZOOM_MIN_W` | `1280` | only on a source at least this wide |
+| `CROWD_MASTER_FACE_DET`, `CROWD_MASTER_FACE_REC` | `face_detection_yunet_2023mar.onnx`, `w600k_r50.onnx` | the two face model files, beside the app (section 2) |
 | `CROWD_MASTER_JOURNEY` | `1` | build journeys |
 | `CROWD_MASTER_ALERT_SOUND` | `1` | siren on a new candidate |
+| `CROWD_MASTER_ALERT_CMD` | — | a command to run instead of the built-in siren |
+| `CROWD_MASTER_ALERT_CLIP` | `1` | save a video clip with each alert |
 | `CROWD_MASTER_ALERT_HOLD` | `12` | seconds the banner stays up |
 | `CROWD_MASTER_ALERT_REPEAT` | `25` | quiet period per person |
 | `CROWD_MASTER_ALERT_WEBHOOK` | — | POST each candidate as JSON |

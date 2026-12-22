@@ -97,3 +97,18 @@ def test_drawn_on_the_frame():
     rs.draw(frame, datetime(2026, 1, 1, 12), occupied=["vault"])
     assert frame[170, 170, 2] > frame[170, 170, 0]      # reddish inside
     assert not frame[20:80, 20:80].any()                 # nothing far from it
+
+
+def test_the_name_of_an_area_can_be_read():
+    # On a strip of its own and written once: OpenCV 5 spaces thick letters
+    # wider, so a thick dark copy underneath made it unreadable. In the top
+    # right corner it moves in, whole.
+    def letters(x0):
+        rs = zones.RestrictedAreas(areas=[zones.Area("vault", [[x0, 0.0], [x0 + 0.1, 0.0], [x0 + 0.1, 0.4]])])
+        frame = np.zeros((360, 640, 3), np.uint8)
+        rs.draw(frame, datetime(2026, 1, 1, 12))
+        ys, xs = np.nonzero(frame[..., 0] > 100)         # white on red
+        return frame[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    middle, corner = letters(0.3), letters(0.9)
+    assert np.array_equal(middle, corner)
+    assert (middle[..., 2] > 100).all()                  # no black in it

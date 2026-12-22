@@ -565,36 +565,58 @@ class CameraMotion:
 
     def __init__(self):
         self._prev = None           # (gray, mask, t)
+        self._ahead = None          # (frame, gray, shift), from look()
         self._moving_until = -1e9
         self.last_shift = 0.0
 
+    def _due(self, t: float) -> bool:
+        return self._prev is None or t - self._prev[2] >= 1.0 / self.SAMPLES_PER_SEC
+
+    def look(self, frame: np.ndarray, t: float) -> None:
+        """The slow part of update(), ahead of it. It needs the last picture,
+        with the people that were in it, and this one, but not yet the people in
+        this one: the app does it beside the networks, on another thread, and
+        update() gives what it gives without it."""
+        if self._due(t):
+            self._ahead = (frame, *self._flow(frame))
+
+    def _flow(self, frame: np.ndarray):
+        """(the picture small and grey, its shift since the last one as a share
+        of its width). None for the shift: nothing to tell it by."""
+        import cv2
+        h, w = frame.shape[:2]
+        small = cv2.resize(frame, (self.WIDTH, max(1, int(round(h * self.WIDTH / float(w))))))
+        gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        if self._prev is None or self._prev[0].shape != gray.shape:
+            return gray, None
+        pg, pm, _ = self._prev
+        pts = cv2.goodFeaturesToTrack(pg, 300, 0.01, 8, mask=pm)
+        if pts is None or len(pts) < self.MIN_POINTS:
+            return gray, None
+        nxt, st, _ = cv2.calcOpticalFlowPyrLK(pg, gray, pts, None)
+        good = st.ravel() == 1
+        if good.sum() < self.MIN_POINTS:
+            return gray, None
+        d = (nxt[good] - pts[good]).reshape(-1, 2)
+        return gray, float(np.hypot(*np.median(d, axis=0))) / self.WIDTH
+
     def update(self, frame: np.ndarray, boxes, t: float) -> bool:
         """True while the view is moving (or moved within HOLD_SEC)."""
-        import cv2
-        if self._prev is not None and t - self._prev[2] < 1.0 / self.SAMPLES_PER_SEC:
+        if not self._due(t):
             return t < self._moving_until
-        h, w = frame.shape[:2]
-        s = self.WIDTH / float(w)
-        small = cv2.resize(frame, (self.WIDTH, max(1, int(round(h * s)))))
-        gray = small if small.ndim == 2 else cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        ahead, self._ahead = self._ahead, None
+        gray, shift = ahead[1:] if ahead is not None and ahead[0] is frame else self._flow(frame)
+        s = self.WIDTH / float(frame.shape[1])
         mask = np.full(gray.shape, 255, np.uint8)
         if boxes is not None:
             for b in np.asarray(boxes, np.float32).reshape(-1, 4):
                 x1, y1, x2, y2 = (b * s).astype(int)
                 mask[max(0, y1):max(0, y2), max(0, x1):max(0, x2)] = 0
-        if self._prev is not None:
-            pg, pm, pt = self._prev
-            dt = max(t - pt, 1e-3)
-            pts = cv2.goodFeaturesToTrack(pg, 300, 0.01, 8, mask=pm)
-            if pts is not None and len(pts) >= self.MIN_POINTS:
-                nxt, st, _ = cv2.calcOpticalFlowPyrLK(pg, gray, pts, None)
-                good = st.ravel() == 1
-                if good.sum() >= self.MIN_POINTS:
-                    d = (nxt[good] - pts[good]).reshape(-1, 2)
-                    shift = float(np.hypot(*np.median(d, axis=0))) / self.WIDTH
-                    self.last_shift = shift / (dt * self.SAMPLES_PER_SEC)
-                    if self.last_shift > self.SHIFT_LIMIT:
-                        self._moving_until = t + self.HOLD_SEC
+        if shift is not None:
+            dt = max(t - self._prev[2], 1e-3)
+            self.last_shift = shift / (dt * self.SAMPLES_PER_SEC)
+            if self.last_shift > self.SHIFT_LIMIT:
+                self._moving_until = t + self.HOLD_SEC
         self._prev = (gray, mask, t)
         return t < self._moving_until
 

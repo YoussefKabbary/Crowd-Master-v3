@@ -85,13 +85,14 @@ def main():
         if not ok:
             cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
             continue
-        small = cv2.resize(frame, (cfg.FRAME_W, cfg.FRAME_H)) \
-            if hasattr(cfg, "FRAME_W") else cv2.resize(frame, (960, 540))
+        # Earlier versions shrank every frame first; now the networks get the frame itself.
+        given = frame if hasattr(cm, "network_ms") else cv2.resize(
+            frame, (getattr(cfg, "FRAME_W", 960), getattr(cfg, "FRAME_H", 540)))
 
         sync(); t0 = time.perf_counter()
-        res = body.track(small, **track_kwargs)
+        res = body.track(given, **track_kwargs)
         sync(); t1 = time.perf_counter()
-        head.detect(small)
+        head.detect(given)
         sync(); t2 = time.perf_counter()
 
         if seen >= warmup:
