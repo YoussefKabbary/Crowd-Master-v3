@@ -18,7 +18,11 @@ PASSES = [(0, -40), (9, 600)]
 CROSSES = [(0, -40), (6, 640), (11, -40), (18, 640)]     # is by the bag's place at 14.5 s, walking
 # There from 12 s to 15 s, and again from 28 s to 30 s.
 TWICE = [(0, -40), (9, 600), (12, 300), (15, 300), (19, -60), (24, -60), (28, 300), (30, 300), (34, -60)]
+MUCH_LATER = [*LEAVES, (96, -60), (99, 300), (102, 300), (106, -60)]     # and somebody there again at 100 s
+NOBODY = [(-2, -40), (-1, -40)]
 SEATED = (410, 215, 462, 322)              # somebody on a bench there, all along
+STANDING = (376, 202, 416, 322)            # the same one, up and by the bag's place
+SUN = (358, 296, 620, 340)                 # a strip of the floor that takes in half the bag's place
 
 
 def _floor(seed: int = 3) -> np.ndarray:
@@ -44,12 +48,13 @@ def _box(path, t):
 
 def story(seconds=40.0, path=LEAVES, things=((13.0, 99.0, BAG),), light=None,
           moving=False, look=None, left_sec=10.0, seed=3, seated=None, seated_till=1e9,
-          missed=(), wearing=(60, 90, 60), shade=None):
+          missed=(), wearing=(60, 90, 60), shade=None, others=lambda t: ()):
     """Play it. things: (from, to, box) of dark things lying on the floor.
     seated: the box of somebody who sits there all along, or up to seated_till;
     missed: (from, to) when the detector does not see them. shade: (from, box,
-    factor), a part of the floor in another light. Returns [(time, object)] of
-    what was flagged, and the monitor."""
+    factor), a part of the floor in another light. others: the boxes of more
+    people at a time. Returns [(time, object)] of what was flagged, and the
+    monitor."""
     rng = np.random.default_rng(seed + 1)
     noise = [rng.normal(0, 2, (H, W, 3)).astype(np.int16) for _ in range(13)]      # taken in turn
     floor = _floor(seed)
@@ -70,6 +75,9 @@ def story(seconds=40.0, path=LEAVES, things=((13.0, 99.0, BAG),), light=None,
             cv2.rectangle(im, (x1, y1), (x2, y2), wearing, -1)
             if not any(a <= t < b for a, b in missed):
                 boxes.append(seated)
+        for x1, y1, x2, y2 in others(t):
+            cv2.rectangle(im, (x1, y1), (x2, y2), wearing, -1)
+            boxes.append((x1, y1, x2, y2))
         box = _box(path, t)
         if box is not None:
             x1, y1, x2, y2 = (int(round(v)) for v in box)
@@ -164,7 +172,19 @@ def test_the_bag_of_the_one_who_sits_there():
 
 
 def test_somebody_who_only_walked_past_did_not_bring_it():
-    flags, m = story(path=CROSSES, seated=SEATED)
+    # It is there from 14 s, and somebody goes by at 14.5 s without stopping.
+    flags, m = story(path=CROSSES, things=((14.0, 99.0, BAG),), seated=SEATED)
+    assert flags == [] and len(m.objects) == 1
+
+
+def test_whoever_gets_up_to_set_their_own_thing_down_and_sits_back_is_with_it():
+    # One person, seen in two places one after the other, is not a stranger and a comer.
+    def owner(t):
+        return [STANDING if 12 <= t < 15 else SEATED]
+    flags, m = story(path=NOBODY, others=owner)
+    assert flags == [] and len(m.objects) == 1
+    # Nor is it a stranger's because somebody else sits on the other side.
+    flags, m = story(path=NOBODY, others=lambda t: [*owner(t), (300, 215, 340, 322)])
     assert flags == [] and len(m.objects) == 1
 
 
@@ -183,7 +203,7 @@ def test_a_shadow_is_not_a_thing():
 def test_daylight_that_creeps_over_the_floor_does_not_hide_it():
     # The sun comes out while its time runs: a strip of the floor that takes in half
     # the bag's place is 1.3 times as bright. The bag is where it was.
-    flags, _ = story(shade=(17.5, (358, 296, 620, 340), 1.3))
+    flags, _ = story(shade=(17.5, SUN, 1.3))
     assert len(flags) == 1, flags
     t, obj = flags[0]
     assert t <= 27.0 and lo._overlap(obj.box, BAG) >= 0.8
@@ -192,9 +212,49 @@ def test_daylight_that_creeps_over_the_floor_does_not_hide_it():
 
 def test_two_things_that_the_same_light_reaches_stay_two():
     other = (430, 300, 456, 320)
-    flags, _ = story(things=((13.0, 99.0, BAG), (13.0, 99.0, other)), shade=(17.5, (358, 296, 620, 340), 1.3))
+    flags, _ = story(things=((13.0, 99.0, BAG), (13.0, 99.0, other)), shade=(17.5, SUN, 1.3))
     assert len(flags) == 2, flags
     assert all(max(lo._overlap(obj.box, b) for b in (BAG, other)) >= 0.7 for _, obj in flags), flags
+
+
+def test_nor_does_light_make_one_of_two_set_down_one_after_the_other():
+    other = (400, 300, 426, 320)
+    flags, _ = story(things=((13.0, 99.0, BAG), (16.5, 99.0, other)), shade=(20.0, SUN, 1.3))
+    assert len(flags) == 2, flags
+    assert all(max(lo._overlap(obj.box, b) for b in (BAG, other)) >= 0.7 for _, obj in flags), flags
+
+
+def test_a_bag_taken_away_inside_the_light_is_gone():
+    _, m = story(seconds=60, things=((13.0, 30.0, BAG),), shade=(17.5, SUN, 1.3))
+    assert m.objects == []
+
+
+def test_a_shadow_that_stays_is_the_place_after_a_minute():
+    # A bag set down in it at 100 s is seen at once, and is the bag, not the shadow.
+    flags, _ = story(seconds=115, path=MUCH_LATER, things=((100.0, 999.0, BAG),), shade=(13.0, (330, 288, 392, 326), 0.6))
+    assert len(flags) == 1, flags
+    t, obj = flags[0]
+    assert t <= 112.0 and obj.since >= 99.0 and lo._overlap(obj.box, BAG) >= 0.8, flags
+    assert obj.box[2] - obj.box[0] <= 1.3 * (BAG[2] - BAG[0]), obj.box
+
+
+def test_a_second_bag_in_light_that_stays_around_the_first():
+    second = (400, 300, 426, 320)
+    flags, _ = story(seconds=115, path=MUCH_LATER, things=((13.0, 999.0, BAG), (100.0, 999.0, second)),
+                     shade=(17.5, SUN, 1.3))
+    assert [round(t) for t, _ in flags] == [23, 110], flags
+    assert lo._overlap(flags[1][1].box, second) >= 0.7, flags
+
+
+def test_set_down_in_passing_at_the_far_side():
+    # People walk by nearer the camera, their feet well below it in the picture: that
+    # alone is what a thing up on a wall looks like. Whoever brought it stood by it.
+    def people(t):
+        near = [] if 11 <= t <= 17 else [(int(80 * (t % 6)) + 240, 200, int(80 * (t % 6)) + 280, 320)]
+        return near + ([(int(40 * (t - 13)) + 330, 80, int(40 * (t - 13)) + 370, 200)] if 13 <= t < 14.1 else [])
+    far = (346, 178, 372, 198)
+    flags, _ = story(path=NOBODY, things=((13.4, 99.0, far),), others=people)
+    assert len(flags) == 1 and lo._overlap(flags[0][1].box, far) >= 0.7, flags
 
 
 def test_a_chair_in_the_sun_did_not_come():

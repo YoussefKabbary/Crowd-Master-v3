@@ -98,8 +98,8 @@ It is flagged when:
   shadow or a moved chair (1.1 to 2.6 body heights in ABODA) is not flagged;
 - somebody was there when it appeared. Nothing walks in by itself: this drops
   patches of sunlight and a door left open;
-- it is not up on a wall: people stand right under it, and nobody was ever seen
-  with their feet near its height;
+- it is not up on a wall: people stand right under it, nobody was by it as it
+  came, and hardly anybody was ever seen with their feet near its height;
 - its outline stands out from the floor more than the floor did from itself.
   Where something was *taken away* it is the other way round, and ten seconds
   later what is seen there is the floor again. So the next thing set down on
@@ -108,16 +108,24 @@ It is flagged when:
   darker by one factor and keeps its colour. Daylight that creeps over the floor
   until it reaches a thing is cut away from it again; it used to hide a bag
   seconds after it was set down. And in more light every edge stands out more,
-  by as much, so a chair's legs in the sun are nothing new;
+  by as much, so a chair's legs in the sun are nothing new. Two things that the
+  same light reaches stay two;
 - nobody has been standing by it for 30 seconds (`CROWD_MASTER_LEFT_OBJECT_SEC`,
   after PETS 2006's definition). Somebody walking past does not count as being
   with it; somebody who stops does. Whoever was in their place there before it
   came does not, if somebody else came, stopped and was the nearest to it when
-  it appeared: in a waiting room there is always somebody close by;
+  it appeared: in a waiting room there is always somebody close by. The two must
+  be seen side by side: whoever gets up, sets their own thing down and sits back
+  is one person, and is with it;
 - a second detector, on two close-ups of it at full resolution, one wider than
   the other, does not say in both that it is a person or a vehicle. Most left
   things it has no name for. When it says *backpack*, *handbag* or *suitcase*
   the label says *bag*: which of the three it says was wrong as often as right.
+
+What has looked the same for a minute and is no object becomes the place: a
+shadow that stays, an edge after the camera was nudged, the light around a
+thing. A bag set down there later is seen at once. When the video loops or the
+operator seeks, the place is learned again.
 
 It knows nothing about whose it is. If exactly one person was by it when it
 appeared, that person is handed to the other cameras, with *"was by a bag when
@@ -133,19 +141,25 @@ limit at 10.
 | footage | limit | | before | now |
 |---|---|---|---|---|
 | things left behind: ABODA's 11 clips (indoors, outdoors, at night in colour and infrared, a busy station) and CAVIAR's 5; 16 things, 25 minutes | 10 s | caught | 12 of 16 | **13 of 16** |
-| | | other flags | 31 | **13** |
+| | | other flags | 31 | **14** |
 | | 30 s | caught, of the 5 alone that long | 3 | **4** |
 | | | other flags | 6 | **1** |
 | nothing left: CAVIAR's other clips and the Avenue dataset; 59 clips, 34 minutes | 10 s | flags | 4 | **3** |
 | | 30 s | flags | 1 | **0** |
-| a full bus station waiting room, nothing left (MEVA, camera G331); 6 clips, 30 minutes, looked at while the rule was made | 10 s | flags | 35 | **14** |
+| a full bus station waiting room, nothing left (MEVA, camera G331); 6 clips, 30 minutes, looked at while the rule was made | 10 s | flags | 35 | **16** |
 | | 30 s | flags | 9 | **2** |
 | the same room, 3 clips not looked at before the rule was frozen, 15 minutes ¹ | 10 s | flags | 12 | **5** |
-| | 30 s | flags | 6 | **1** |
+| | 30 s | flags | 6 | **2** |
 
 ¹ As it was frozen, the rule raised 7 and 1 there. The parts about daylight that
 creeps and about edges in more light were added after that, from another
-recording of the same room.
+recording of the same room, and brought it to 5 and 1. A review of the code then
+found cases these clips do not contain: two things in one light, a bag taken
+away in it, a bag set down in a shadow that had stayed, a thing set down in
+passing behind the people. All are fixed and have tests. They caught no more
+here, and cost 3 more wrong flags in the 104 minutes at 10 seconds and 1 more
+at 30: somebody the detector never saw sat for over a minute, became the place,
+and got up.
 
 - Missed: a black bag in a shadow against a box, a small red bag in the busy
   station (the crowd's own changes merge with it into something too big) and
@@ -170,14 +184,16 @@ Known limits:
   left *with* somebody is flagged like a bag left behind;
 - what was there when the camera started, and never moved, is the place;
 - an evenly grey thing on an evenly grey floor can look like a shadow on it, and
-  daylight that creeps onto a thing of one even colour can still hide it;
+  light that falls on the thing itself can still hide it, a pale one most of all;
 - a patch of sun with a sharp edge of its own, on a chair or anything else
   uneven, while somebody is there, can be flagged;
 - a thing smaller than 6 pixels on the 640 px copy is not seen.
 
-It costs 2.4 ms a frame on average on CAVIAR's 384x288 and 11 ms on ABODA's busy
-station at 640x480 (5.9 and 21.6 ms before), at 8 frames a second: it is worked
-out twice a second, on a copy at most 640 px wide.
+It costs 2.7 ms a frame on average on CAVIAR's 384x288 and 22 ms on ABODA's busy
+station at 640x480, at 8 frames a second: it is worked out twice a second, on a
+copy at most 640 px wide. Measured while the laptop was short of memory; the
+version before the review took 2.6 and 18 ms in the same run, and 2.4 and 11 ms
+when it was not.
 
 ---
 

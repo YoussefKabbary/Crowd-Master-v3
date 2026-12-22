@@ -39,6 +39,31 @@ with the optional TensorRT engines (see "Speed").
 
 ## What it does
 
+Fifteen things: eight that are new in v3, and the seven of v1 and v2.
+
+**New in v3**
+
+1. **Watchlist alarm.** People are compared with reference photos by face, body
+   and clothing, as far as the camera's pixels allow. A candidate is put on a
+   red banner with its confidence, and a siren; a person answers
+   ([IDENTITY.md](IDENTITY.md)).
+2. **Journeys between gates.** Who came in by which gate, through which zones
+   and out by which, for everybody the tracker could follow.
+3. **Search by photo.** Everybody in a recording, ranked by resemblance to one
+   picture, with the times.
+4. **Face matching** from 30 px between the eyes. Below that it declines
+   instead of guessing.
+5. **Behaviour flags.** Running, falls, loitering, walking against the flow,
+   tailgating: movement only, for a person to review
+   ([BEHAVIOUR.md](BEHAVIOUR.md)).
+6. **Restricted areas**, drawn on the picture, with hours.
+7. **Hand-over between cameras.** Somebody flagged at one camera is looked for
+   at the next ([HANDOVER.md](HANDOVER.md)).
+8. **Things left behind.** Something set down that nobody has been by for 30
+   seconds.
+
+**From v1 and v2**
+
 - **Counts people** per frame, fusing body detections with pose-derived head
   positions.
 - **Counts through gates.** Draw a line on the video; crossings are tallied by
@@ -52,6 +77,8 @@ with the optional TensorRT engines (see "Speed").
 - **Forecasts** occupancy 5 s to 5 min ahead from a robust trend fit.
 - **Serves it live** over a small REST API, and writes a session report as
   TXT/PDF plus a CSV time series.
+- **Runs on any source**: a video file, a webcam or an RTSP camera, in a window
+  or headless.
 
 ## Version
 
@@ -468,7 +495,7 @@ Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 160 unit tests, no GPU, about a minute
+pytest                                   # 166 unit tests, no GPU, about a minute
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```

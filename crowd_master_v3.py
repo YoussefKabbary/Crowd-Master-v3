@@ -2644,11 +2644,16 @@ class DetectionWorker(threading.Thread):
             # operator seeks, so it cannot be divided by fps directly: time
             # would run backwards and every speed computed across the jump
             # would be nonsense. A loop or seek advances the clock by one frame
-            # and clears behaviour histories, whose positions no longer connect.
+            # and clears behaviour histories, whose positions no longer connect,
+            # and what the place looked like: a bag that stood there before the
+            # jump would be taken away in an instant, or set down by nobody.
             step = 0 if self._last_fid is None else frame_id - self._last_fid
             if step <= 0 or step > 10 * self.video_fps:
-                if self._last_fid is not None and self.behaviour is not None:
-                    self.behaviour.reset_tracks()
+                if self._last_fid is not None:
+                    if self.behaviour is not None:
+                        self.behaviour.reset_tracks()
+                    if self.left_objects is not None:
+                        self.left_objects.reset()
                 step = 1
             self._last_fid = frame_id
             self._video_clock += step / self.video_fps
@@ -2986,7 +2991,8 @@ class DetectionWorker(threading.Thread):
         what = obj.name or "object"
         alone = t - max(obj.since, obj.alone_since)
         evidence = (f"{what} about {obj.size:.2f} body heights, there {t - obj.since:.0f} s, "
-                    f"nobody by it for {alone:.0f} s")
+                    f"nobody by it for {alone:.0f} s"
+                    + (", not counting who was there before it came" if obj.others else ""))
         ev = None
         if self.behaviour is not None:
             ev = self.behaviour.add("left_object", obj.box, evidence, severity=0.7,

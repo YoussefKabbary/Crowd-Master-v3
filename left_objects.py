@@ -67,6 +67,8 @@ class LeftObject:
     # Who was in their place there before somebody else brought it, each as
     # [last box, when last seen]: they are not with it (see _already_here).
     others: List[list] = field(default_factory=list)
+    side: int = 0                   # its longer side when it was found, on the working copy
+    apart: bool = False             # was cut out of another light that ran into it
 
 
 class LeftObjects:
@@ -120,7 +122,7 @@ class LeftObjects:
     # side, all of them more than FEET_Y below its lower edge. Things left: 0 to
     # 0.25 below, where people were seen near them at all. Walls: 1.1 and more.
     FEET_X, FEET_Y, FEET_SEEN = 0.5, 0.75, 5
-    ABSORB_SEC = 60.0               # a change that is no object joins the place
+    ABSORB_SEC = 60.0               # a change that is no object joins the place (_settled)
     TAKEN_SEC = 10.0                # and what is seen where something was taken away, sooner
     EDGE_AGAIN = 1.3                # EDGE_RATIO, with room to change, when it would be flagged
     LOST_SEC = 4.0
@@ -196,6 +198,7 @@ class LeftObjects:
         if warm:
             return []
         if self._view_changed(free):
+            self._people.clear()                    # where they stood was another view
             self._start(v, t)
             return []
         return self._find(frame, v, free, boxes, s, t)
@@ -260,9 +263,21 @@ class LeftObjects:
 
     def _absorb(self, where) -> None:
         """What is seen there now is what the place looks like."""
+        where = where & (self._count > 0)           # something is seen there
         self._was[where] = self._new[where]
         self._known[where] = True
         self._count[where] = 0
+
+    def _settled(self, t) -> None:
+        """What has looked like this for a minute and is no object is the place now: an edge after the camera was
+        nudged, a fleck, the light around a thing or what was taken for a thing and is one. Left as it was, the
+        next thing set down there was seen seconds late, with nobody by it any more."""
+        old = self._known & (self._count >= self.SETTLE) & (t - self._since > self.ABSORB_SEC)
+        for o in self.objects:
+            if o.flagged_at is not None or not o.why_not or t - o.since <= self.LEFT_SEC + self.ABSORB_SEC:
+                x1, y1, x2, y2 = o.work_box
+                old[y1:y2, x1:x2] = False
+        self._absorb(old)
 
     def _view_changed(self, free) -> bool:
         """Half the picture new at once: the camera was turned, or the lights
@@ -321,7 +336,7 @@ class LeftObjects:
                         sub[y:y + bh, x:x + bw] = part
                         self._absorb(sub)
                     continue
-                obj = LeftObject(box=box, since=since, alone_since=since, size=size,
+                obj = LeftObject(box=box, since=since, alone_since=since, size=size, side=max(bw, bh),
                                  others=[[p, t] for p in self._already_here(box, tall, since)])
             else:
                 used.add(self.objects.index(obj))
@@ -350,6 +365,7 @@ class LeftObjects:
                 if hidden or t - o.seen_at <= self.LOST_SEC:
                     kept.append(o)
         self.objects = kept
+        self._settled(t)
         return new
 
     def _apart(self, patches: List[tuple]) -> List[tuple]:
@@ -363,10 +379,9 @@ class LeftObjects:
         what was known already is kept. It must plainly be no light itself
         (PLAINLY): a patch of sun that went on growing was cut down to the size
         of a bag."""
-        for o in self.objects:
-            a, b, c, d = o.work_box
+        for o in sorted(self.objects, key=lambda o: -o.since):  # the newest first: it is no light on an older one
             for i, (x, y, bw, bh, _, part) in enumerate(patches):
-                if (max(bw, bh) <= self.GROW * max(c - a, d - b)
+                if (max(bw, bh) <= self.GROW * o.side
                         or _covered(o.work_box, (x, y, x + bw, y + bh)) < 0.5):
                     continue
                 late = part & (self._since[y:y + bh, x:x + bw] > o.since + self.SETTLE * self.SAMPLE_SEC)
@@ -378,7 +393,10 @@ class LeftObjects:
                          and any(_covered(p.work_box, (q[0], q[1], q[0] + q[2], q[1] + q[3])) >= 0.5
                                  for p in self.objects)]
                 if known:
+                    o.apart = o.apart or bool((rest[part] == 0).any())
                     patches = patches[:i] + known + patches[i + 1:]
+                elif o.apart or not rest.any():     # the light alone: the thing was taken, or cannot be told from it
+                    patches = patches[:i] + patches[i + 1:]
                 break
         return patches
 
@@ -402,7 +420,7 @@ class LeftObjects:
             return why
         if not (self._brought(box, tall, since) or self._stirred(x, y, bw, bh, part, since)):
             return "nobody was there"
-        if self._on_a_wall(box, tall):
+        if self._on_a_wall(box, tall, since):
             return "on a wall"
         came, was = self._edges(x, y, bw, bh, part)
         return "" if self._came(x, y, bw, bh, part, came, was, self.EDGE_RATIO) else "nothing came"
@@ -418,8 +436,11 @@ class LeftObjects:
                     return True
         return False
 
-    def _on_a_wall(self, box, tall) -> bool:
-        """People stand right under it, and nobody ever stood by it."""
+    def _on_a_wall(self, box, tall, since) -> bool:
+        """People stand right under it, and nobody ever stood by it: not as it came, and hardly ever at all."""
+        if any(self._gap(p, box, tall) <= 1.0 for at, people in self._seen
+               if since - self.BROUGHT_SEC <= at <= since + 1.0 for p in people):
+            return False
         p = np.asarray(self._people, np.float32)
         below = (p[:, 1] - box[3])[np.maximum(box[0] - p[:, 0], p[:, 0] - box[2]) <= self.FEET_X * tall] / tall
         return int((np.abs(below) <= self.FEET_Y).sum()) < self.FEET_SEEN <= int((below > self.FEET_Y).sum())
@@ -502,14 +523,17 @@ class LeftObjects:
     def _already_here(self, box, tall, since) -> List[np.ndarray]:
         """Who was in their place by this spot before it came, if somebody
         else brought it: was not here, came, stopped, and was the nearest to it
-        as it appeared. Otherwise it may be theirs, and nobody is let off."""
+        as it appeared. Otherwise it may be theirs, and nobody is let off. The
+        two must be seen in one picture: whoever gets up to set their own thing
+        down and sits back is one person."""
         before = [b for at, b in self._seen if since - self.BEFORE_SEC <= at < since - self.BROUGHT_SEC]
         if len(before) < 4:
             return []
         every = np.concatenate(before)
         when = np.repeat(np.arange(len(before)), [len(b) for b in before])
         here: List[np.ndarray] = []
-        theirs = comer = float("inf")               # how near each side came to it
+        theirs = nearest = float("inf")             # how near each side came to it
+        comer: Optional[np.ndarray] = None
         for at, people in self._seen:
             if not since - self.BROUGHT_SEC <= at <= since + 1.0:
                 continue
@@ -522,9 +546,13 @@ class LeftObjects:
                     theirs = min(theirs, gap)
                     if not (_ious(p, here) >= self.STILL_IOU).any():
                         here.append(p)
-                elif been <= self.PASSED and gap < comer and self._stopped(p, at):
-                    comer = gap
-        return here if comer < theirs else []
+                elif been <= self.PASSED and gap < nearest and self._stopped(p, at):
+                    nearest, comer = gap, p
+        if comer is None or nearest >= theirs:
+            return []
+        beside = [people for at, people in self._seen if since - self.BROUGHT_SEC <= at <= since + 1.0
+                  and (_ious(comer, people) >= self.STILL_IOU).any()]
+        return [p for p in here if (_ious(p, np.concatenate(beside)) >= self.STILL_IOU).any()]
 
     def _stopped(self, p, at) -> bool:
         """Was this person in the same place about a second earlier or later?"""
