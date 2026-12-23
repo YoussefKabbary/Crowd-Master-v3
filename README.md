@@ -1,5 +1,9 @@
 # Crowd Master v3
 
+[![The film: eight new features in 89 seconds](docs/film.jpg)](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)
+
+**[The film](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)**, 89 seconds, eight new features · **[The recordings it was cut from](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)**, unedited
+
 > **Finished.** v3 is complete: the line after Crowd Master v2.2. The counting,
 > tracking and speed work is tested and measured (see "Speed" and "Tests").
 > Watchlist matching, the hand-over between cameras, behaviour flags,
@@ -20,8 +24,12 @@ behaviour flags and left objects on and the picture drawn, examined 5 to 24
 frames a second on the same laptop, by the scene and by how much memory other
 programs left it (see "Speed").
 
-![Crowd Master running](docs/screenshot.jpg)
+![The watchlist alarm on a street: the banner, the candidate in red, everybody else in green](docs/screenshot.jpg)
 
+*What the operator sees. The person on the watchlist is a passer-by standing in,
+matched from behind with a picture from the same clip. Footage: University of
+Edinburgh LTW, CC BY-SA 3.0, Wikimedia Commons; both pictures here are CC BY-SA
+4.0, with the film's other credits in the [release notes](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0).*
 
 > **v3 adds a watchlist layer** — matching people against reference photos,
 > following one person between gates and zones, and a control-room alert.
