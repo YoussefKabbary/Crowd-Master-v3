@@ -610,4 +610,15 @@ tests rather than from reading the code.
 
 ## License
 
-MIT — see `LICENSE`.
+Copyright (C) 2026 Youssef Kabbary. Free software under the
+[GNU Affero General Public License v3.0](LICENSE): use it, study it, change it,
+share it. Whoever passes on a changed version, or runs one as a service, has to
+offer its source under the same licence. For other terms, write to me on
+[LinkedIn](https://www.linkedin.com/in/youssef-kabbary/).
+
+- YOLOv8, which it is built on, is AGPL-3.0 as well (Ultralytics sells its own
+  licence for closed products).
+- The face weights are not part of this repository. InsightFace licenses them
+  for non-commercial research only ([IDENTITY.md](IDENTITY.md), section 2).
+- Up to commit `cb75f20` this repository was published under MIT; those
+  versions stay under it.
