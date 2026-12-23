@@ -1,8 +1,8 @@
 # Crowd Master v3
 
-[![The film: eight new features in 89 seconds](docs/film.jpg)](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)
+[![The film: eight new features in 94 seconds](docs/film.jpg)](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)
 
-**[The film](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)**, 89 seconds, eight new features · **[The recordings it was cut from](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)**, unedited
+**[The film](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)**, 94 seconds, eight new features · **[The recordings it was cut from](https://github.com/YoussefKabbary/Crowd-Master-v3/releases/tag/v3.0.0)**, unedited
 
 > **Finished.** v3 is complete: the line after Crowd Master v2.2. The counting,
 > tracking and speed work is tested and measured (see "Speed" and "Tests").
