@@ -72,7 +72,8 @@ Fifteen things: eight that are new in v3, and the seven of v1 and v2.
 7. **Hand-over between cameras.** Somebody flagged at one camera is looked for
    at the next ([HANDOVER.md](HANDOVER.md)).
 8. **Things left behind.** Something set down that nobody has been by for 30
-   seconds.
+   seconds: 13 of 16 caught on research footage. A packed waiting room can
+   still fool it, and [how often is measured](BEHAVIOUR.md#things-left-behind).
 
 **From v1 and v2**
 
