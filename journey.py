@@ -90,8 +90,9 @@ class Person:
     def gates(self) -> List[Event]:
         return [e for e in self.events if e.kind == "gate"]
 
-    def summary(self) -> str:
-        """One line: in through which gate, out through which."""
+    def summary(self, so_far: bool = False) -> str:
+        """One line: in through which gate, out through which. so_far: of
+        somebody still in the picture, up to where they are."""
         g = self.gates()
         ent = next((e for e in g if "entry" in e.detail), None)
         ext = next((e for e in reversed(g) if "exit" in e.detail), None)
@@ -99,7 +100,8 @@ class Person:
         zones = [e.detail for e in self.events if e.kind == "zone"]
         if zones:
             parts.append(" -> ".join(zones[:6]))
-        parts.append(ext.detail if ext else "still inside, or lost")
+        if ext or not so_far:
+            parts.append(ext.detail if ext else "still inside, or lost")
         return "  |  ".join(parts)
 
     def route(self) -> str:

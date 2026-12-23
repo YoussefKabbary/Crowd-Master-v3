@@ -367,9 +367,15 @@ def draw_alert_banner(frame: np.ndarray, alert: Alert,
                 cv2.FONT_HERSHEY_SIMPLEX, 0.46 * fs, (255, 255, 255), max(1, int(1 * fs)))
 
     if alert.journey:
+        # On a dark strip of its own, as wide as the panel at least: the panel's
+        # numbers are right behind it.
         j = alert.journey if len(alert.journey) <= 96 else alert.journey[:95] + "…"
-        cv2.putText(frame, j, (x, bh + int(20 * fs)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.46 * fs, (60, 220, 255), max(1, int(1 * fs)))
+        style = (cv2.FONT_HERSHEY_SIMPLEX, 0.46 * fs)
+        thick = max(1, int(1 * fs))
+        (tw, _), _ = cv2.getTextSize(j, *style, thick)
+        strip = frame[bh:bh + int(30 * fs), :max(x + tw + x, int(240 * fs))]
+        strip[:] = strip // 8
+        cv2.putText(frame, j, (x, bh + int(20 * fs)), *style, (60, 220, 255), thick)
 
     # Live crop beside the reference photo, so the operator compares images
     # rather than trusting a number.

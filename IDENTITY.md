@@ -404,22 +404,22 @@ missed sightings. It scores exactly the way the live system does.
 
 ### Who is compared first
 
-On a street some twenty people want comparing at once. The app compares four at
-a time, six a second at most, and until 2026-12-23 they took turns, least
-recently compared first. The far crowd's tracks break all the time, every new
-one joined at the front, and a person could cross the picture and be gone before
-their second turn. The same Glasgow clip was played to the app eight times that
-night, with the same passer-by on the watchlist: the alarm sounded in four.
+On a street some twenty people want comparing at once, and only a few can be.
+Until 2026-12-23 they took turns, least recently compared first. The far crowd's
+tracks break all the time, every new one joined at the front, and a person could
+cross the picture and be gone before their second turn. The same Glasgow clip was
+played to the app eight times that night, with the same passer-by on the
+watchlist: the alarm sounded in four.
 
 Now whoever looks like somebody on the list goes first, and again after a
 second. The look costs nothing extra: everybody's clothing is taken twice a
 second anyway, for the journeys (so with `CROWD_MASTER_JOURNEY=0` people still
 take turns). **It decides nothing.** The six sightings and the threshold they
-have to clear are what they were. One of the four places always stays the
-line's, so that many look-alikes cannot keep everybody else waiting, and people
-who have left the picture no longer hold theirs. Played four times more, the
-alarm sounded in all four, 8.5 s into the clip each time; before, when it did
-sound, 13 to 14 s in.
+have to clear are what they were. Three are compared at a time. One of those
+places always stays the line's, so that many look-alikes cannot keep everybody
+else waiting, and people who have left the picture no longer hold theirs.
+Played four times more, the alarm sounded every time, 8 to 9 s into the clip;
+before, when it did sound, 13 to 14 s in.
 
 One passer-by is an anecdote, so `tools/measure_queue.py` makes everybody the
 wanted person once: everybody who is 100 px tall for 3 s or more, enrolled from
@@ -428,15 +428,17 @@ the clip until they leave.
 
 | clip | people | before | in turn, places freed | look-alikes first | compared at every moment |
 |---|---|---|---|---|---|
-| Glasgow, one frame in 4 examined | 63 | 23% | 40% | **67%** | 75% |
-| Glasgow, one in 2 | 68 | 18% | 19% | **59%** | 76% |
+| Glasgow, one frame in 4 examined | 63 | 23% | 35% | **63%** | 75% |
+| Glasgow, one in 2 | 68 | 18% | 19% | **57%** | 76% |
 | Berlin marathon, one in 3 | 15 | 60% | 80% | **100%** | 100% |
 
 The last column is the most any order could reach; the rest is the matching.
 
 - **More wrong candidates come up as well**, since more people who look alike are
-  compared: 7 over the 63 Glasgow runs instead of 3, none on the marathon. Of
+  compared: 6 over the 63 Glasgow runs instead of 3, none on the marathon. Of
   everybody raised there, about one in seven was wrong, before and after.
+- **It costs about 2 ms a pass** on that street: the matching takes 17 ms instead
+  of 15. A fourth place took 8 ms and raised nobody more to speak of (67%).
 - **It measures the order, not the matching.** A picture from the same walk
   through the same light is the best there is. With one from another day fewer
   come up, in any order (section 0).

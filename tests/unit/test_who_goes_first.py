@@ -83,9 +83,9 @@ def street(monkeypatch):
 
 
 def test_whoever_looks_like_the_wanted_one_does_not_wait_in_line(street):
-    # Regression: twenty others stood before her, and four can be compared at
-    # once. She could walk out of the picture before her turn came: over four
-    # recordings of the same street the alarm sounded in one.
+    # Regression: twenty others stood before her, and only a few can be compared
+    # at once. She could walk out of the picture before her second turn: played
+    # eight times, the same street raised the alarm in four.
     people = {w: (0.3, 0.3) for w in range(1, 21)}
     people[21] = (1.0, 1.0)
     sup, walk, decided = street(people)
@@ -106,13 +106,14 @@ def test_many_look_alikes_do_not_keep_the_others_waiting(street):
 
 
 def test_whoever_left_does_not_hold_a_place(street):
-    people = {w: (0.3, 0.3) for w in range(1, 10)}
-    sup, walk, _ = street(people)
+    first, second = [1, 2, 3], [4, 5, 6]
+    assert len(first) == len(second) == idn.IdentitySupervisor.MAX_BURSTS
+    sup, walk, _ = street({w: (0.3, 0.3) for w in range(1, 10)})
     walk(1.5, [9])                                   # checks saved up meanwhile
-    walk(0.12, [1, 2, 3, 4])
-    assert {1, 2, 3, 4} <= set(sup._bursts)
-    walk(0.48, [5, 6, 7, 8])                         # four gone, their second not over
-    assert {5, 6, 7, 8} <= set(sup._bursts)
+    walk(0.12, first)
+    assert set(first) <= set(sup._bursts)
+    walk(0.48, second)                               # the first gone, their second not over
+    assert set(second) <= set(sup._bursts)
 
 
 def test_likeness_follows_the_list(street):

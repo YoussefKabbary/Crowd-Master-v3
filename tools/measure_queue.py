@@ -4,7 +4,7 @@
     python tools/measure_queue.py street.mp4 [--step 4] [--frames 1000]
 
 More people want comparing with the watchlist than there are places
-(IdentitySupervisor: four at a time, six a second), and whoever leaves the
+(IdentitySupervisor: three at a time, six a second), and whoever leaves the
 picture first was never compared. This plays a clip once through the app's own
 detector and tracker, examining one frame in --step as a slower machine would,
 and stores what a comparison would take from everybody. Then everybody who can

@@ -27,3 +27,13 @@ def test_signatures_of_the_same_kind_are_blended():
     uid = jt.observe(1, BOX, 0, signature=np.zeros(384, np.float32), at=0.0)
     jt.observe(1, BOX, 1, signature=np.ones(384, np.float32), at=0.04)
     assert np.allclose(jt.person(uid).signature, 0.1)
+
+
+def test_an_alarm_tells_the_route_so_far():
+    # The banner said "still inside, or lost" of somebody standing in the picture.
+    person = journey.Person(uid=1)
+    person.events.append(journey.Event("gate", "Gate 1 entry", 1.0))
+    assert person.summary(so_far=True) == "Gate 1 entry"
+    assert person.summary().endswith("still inside, or lost")
+    person.events.append(journey.Event("gate", "Gate 2 exit", 9.0))
+    assert person.summary(so_far=True) == person.summary() == "Gate 1 entry  |  Gate 2 exit"

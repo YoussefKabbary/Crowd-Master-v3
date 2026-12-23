@@ -1651,7 +1651,8 @@ class IdentitySupervisor:
     # finish. Several bursts run at once so a crowd is not served one person
     # at a time. Both intervals are times, converted with the video's frame
     # rate: as frame counts they meant different things on every camera.
-    MAX_BURSTS = 4
+    # Three: a fourth took 8 ms more of every pass and found nobody new.
+    MAX_BURSTS = 3
     BURST_TIMEOUT_SEC = 1.0       # a burst whose track vanishes is abandoned
     # Waiting in turn, the right person could be out of the picture before
     # theirs came: in a street twenty others stand in line, and the far crowd's
@@ -1854,7 +1855,7 @@ class IdentitySupervisor:
             uid = self.journey.on_match(tid, cand.label, cand.method,
                                         cand.score, frame_id) or 0
             person = self.journey.person(uid)
-            route = person.summary() if person is not None else ""
+            route = person.summary(so_far=True) if person is not None else ""
 
         alert = None
         if self.alerts is not None:

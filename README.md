@@ -510,7 +510,7 @@ Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 172 unit tests, no GPU, about a minute
+pytest                                   # 175 unit tests, no GPU, about a minute
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
