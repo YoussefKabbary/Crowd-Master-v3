@@ -47,9 +47,9 @@ Fifteen things: eight that are new in v3, and the seven of v1 and v2.
 **New in v3**
 
 1. **Watchlist alarm.** People are compared with reference photos by face, body
-   and clothing, as far as the camera's pixels allow. A candidate is put on a
-   red banner with its confidence, and a siren; a person answers
-   ([IDENTITY.md](IDENTITY.md)).
+   and clothing, as far as the camera's pixels allow; in a crowd, whoever looks
+   like somebody on the list first. A candidate is put on a red banner with its
+   confidence, and a siren; a person answers ([IDENTITY.md](IDENTITY.md)).
 2. **Journeys between gates.** Who came in by which gate, through which zones
    and out by which, for everybody the tracker could follow.
 3. **Search by photo.** Everybody in a recording, ranked by resemblance to one
@@ -510,7 +510,7 @@ Recording takes CPU from detection; see "Boxes on the frame they were found on".
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                                   # 168 unit tests, no GPU, about a minute
+pytest                                   # 172 unit tests, no GPU, about a minute
 ruff check .
 python tests/test_gate_counting.py       # end to end, real models
 ```
@@ -598,6 +598,7 @@ Everything lands in `DATA/` (or `CROWD_MASTER_DATA_DIR`):
 | `identity.py`, `alerts.py`, `journey.py` | the watchlist, the control-room alert, journeys ([IDENTITY.md](IDENTITY.md)) |
 | `behaviour.py`, `zones.py`, `left_objects.py` | behaviour flags, restricted areas, things left behind ([BEHAVIOUR.md](BEHAVIOUR.md)) |
 | `handover.py`, `tools/run_site.py` | the hand-over between cameras, and starting the cameras of a site ([HANDOVER.md](HANDOVER.md)) |
+| `tools/measure_queue.py` | whether, in a crowd, the wanted person is compared before they are gone |
 | `tools/measure_handover.py` | the hand-over measured end to end on ChokePoint |
 | `AUDIT.md` | code review: defects, measurements, what is outstanding |
 

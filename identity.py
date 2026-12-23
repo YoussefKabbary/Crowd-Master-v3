@@ -1070,6 +1070,8 @@ class IdentityEngine:
         self._wl_path = Path(watchlist_path) if watchlist_path else self.dir / "watchlist.json"
         self._wl_mtime: Optional[int] = None
         self._wl_checked = -1e9
+        self._refs: List[np.ndarray] = []       # each entry's mean clothing (likeness)
+        self._ref_marks: Optional[list] = None  # and what it was worked out from
 
         self.backends: Dict[str, Backend] = {}
         if enable_reid:
@@ -1499,6 +1501,22 @@ class IdentityEngine:
         reid = self.backends.get("reid")
         return reid.embed(frame, box) if reid is not None else None
 
+    def likeness(self, look: Optional[np.ndarray]) -> float:
+        """How near one look at somebody's clothing comes to the nearest entry,
+        in spreads above a typical stranger. It says whom to compare first, and
+        nothing else: a burst decides (decide_tracklet)."""
+        entries = list(self.watchlist.values())
+        # The lists themselves, not their ids: an id is handed on once its
+        # entry is gone, and the next person would be looked for as the last.
+        marks = [(v, len(v), "_stale" in e.__dict__) for e in entries
+                 for v in (e.embeddings.get("clothing_wb", ()),)]
+        if marks != self._ref_marks:
+            refs = [_mean_unit(e.vectors("clothing_wb")) for e in entries]
+            self._refs, self._ref_marks = [r for r in refs if r is not None], marks
+        mu, sd = self.fusion_norm["clothing_wb"]
+        near = [Backend.similarity(look, r) for r in self._refs if look is not None and r.shape == look.shape]
+        return (max(near) - mu) / sd if near else float("-inf")
+
     def confirm(self, index: int, is_match: bool, operator: str = "") -> bool:
         """Record a human decision. Nothing downstream should act before this."""
         with self._lock:
@@ -1608,9 +1626,10 @@ class IdentitySupervisor:
     frame budget on this machine is about 43 ms. So this class does three things
     the engine deliberately does not:
 
-      * Spends a fixed number of checks per second, on the tracks that have gone
-        longest without one. Nobody is starved, and the cost stays flat whether
-        the scene holds three people or forty.
+      * Spends a fixed number of checks per second: first on whoever looks like
+        somebody on the list, then on the tracks that have gone longest without
+        one, who always keep a place. Nobody is starved, and the cost stays
+        flat whether the scene holds three people or forty.
       * Measures capability at the camera's native resolution rather than on the
         downscaled detection frame, and looks at the person there: on a
         high-resolution source the crop carries real detail the detection
@@ -1634,6 +1653,14 @@ class IdentitySupervisor:
     # rate: as frame counts they meant different things on every camera.
     MAX_BURSTS = 4
     BURST_TIMEOUT_SEC = 1.0       # a burst whose track vanishes is abandoned
+    # Waiting in turn, the right person could be out of the picture before
+    # theirs came: in a street twenty others stand in line, and the far crowd's
+    # broken tracks join it at the front all the time. So whoever looks like an
+    # entry at one look (engine.likeness, on the signature the journeys take
+    # anyway) goes first, and again soon. One place stays the line's all the
+    # same, so that many look-alikes cannot keep everybody else waiting.
+    ALIKE = 1.0                   # spreads above a typical stranger
+    ALIKE_AGAIN_SEC = 1.0
     FACE_EVERY_SEC = 1.0          # face stays single-frame: it identifies
 
     def __init__(self, engine: "IdentityEngine", journey=None, alerts=None,
@@ -1655,6 +1682,7 @@ class IdentitySupervisor:
         self._seen_frames: Dict[int, int] = defaultdict(int)
         self._bursts: Dict[int, Dict[str, Any]] = {}
         self._last_face: Dict[int, float] = {}
+        self._alike: Dict[int, float] = {}
         self.checks = 0               # decisions made
         self.candidates = 0
         self.zoomed = 0
@@ -1718,6 +1746,8 @@ class IdentitySupervisor:
                 if tid in sign_now:
                     self._last_sig[tid] = now
                     sig = self.engine.signature(frame, boxes[i])
+                    if self.engine.watchlist:
+                        self._alike[tid] = self.engine.likeness(sig)
                 zone = zone_of(boxes[i]) if zone_of else ""
                 uid = self.journey.observe(tid, boxes[i], frame_id,
                                            zone=zone, signature=sig)
@@ -1739,15 +1769,26 @@ class IdentitySupervisor:
             elif cap.clothing or cap.reid:
                 queue.append((self._last_check.get(tid, -1e9), i, tid))
 
-        # Start new bursts, least recently decided first — someone standing at
-        # the back is not ignored forever because newer tracks keep arriving.
-        queue.sort(key=lambda c: c[0])
-        for _, i, tid in queue:
-            if self._budget < 1.0 or len(self._bursts) >= self.MAX_BURSTS:
+        # Start new bursts: whoever looks like an entry first, then the least
+        # recently decided — someone standing at the back is not ignored forever
+        # because newer tracks keep arriving. A burst whose track is not in this
+        # picture costs nothing now, so it does not keep anybody waiting.
+        here = {tid for _, tid in tracked}
+        running = [b["alike"] for tid, b in self._bursts.items() if tid in here]
+        line = [(i, tid, False) for _, i, tid in sorted(queue, key=lambda c: c[0])]
+        alike = [(i, tid, True) for _, i, tid in
+                 sorted((-self._alike.get(tid, -1e9), i, tid) for last, i, tid in queue
+                        if self._alike.get(tid, -1e9) >= self.ALIKE and now - last >= self.ALIKE_AGAIN_SEC)]
+        # The line's own place is filled before any other.
+        for i, tid, by_look in (*(line[:1] if all(running) else ()), *alike, *line):
+            if self._budget < 1.0 or len(running) >= self.MAX_BURSTS:
                 break
+            if tid in self._bursts or (by_look and sum(running) >= self.MAX_BURSTS - 1):
+                continue
             self._budget -= 1.0
             self._last_check[tid] = now
-            self._bursts[tid] = {"sightings": [], "last": -10 ** 9}
+            self._bursts[tid] = {"sightings": [], "last": -10 ** 9, "alike": by_look}
+            running.append(by_look)
             self._advance(tid, frame, boxes[i], frame_id)
 
         for tid in [t for t, b in self._bursts.items()
@@ -1875,6 +1916,6 @@ class IdentitySupervisor:
         if len(self._seen_frames) < 500:
             return
         live = set(live_ids)
-        for d in (self._last_check, self._last_sig, self._seen_frames):
+        for d in (self._last_check, self._last_sig, self._seen_frames, self._alike):
             for k in [k for k in d if k not in live]:
                 d.pop(k, None)
